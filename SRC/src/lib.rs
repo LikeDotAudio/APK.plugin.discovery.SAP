@@ -46,10 +46,10 @@
 pub mod sap;
 
 use apkaudio_ravenna::sdp;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
-use apkaudio_contracts::device_publish::{Register, Sighting};
+use apkaudio_contracts::device_publish::Sighting;
 use apkaudio_contracts::device_record::DeviceRecordStatus;
 use apkaudio_contracts::presence;
 use apkaudio_contracts::topics::sanitize_segment;
@@ -220,21 +220,22 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     // (origin, msg_id) is the session identity RFC 2974 defines, and the only
     // handle a deletion packet is guaranteed to carry.
     let mut sessions: HashMap<(IpAddr, u16), Session> = HashMap::new();
-    // The DeviceRecord side, reconciled from `sessions` after every change.
+    // The presence side, reconciled from `sessions` after every change.
     //
     // A SAP announcement describes a FLOW, not a box: `sdp::parse` above reads
     // a destination multicast group and a format, and neither is a device. The
     // device is the node ORIGINATING the announcement, and one node announces
     // many sessions — so the registry gets one document per origin, carrying
-    // how many sessions it is sourcing.
-    let mut discovered = Register::new();
+    // how many sessions it is sourcing. `reported` is which origins this agent
+    // has told the presence tracker about, so a reaped one can be said gone.
+    let mut reported: BTreeSet<String> = BTreeSet::new();
     let mut buf = [0u8; 8192];
 
     loop {
         match socket.recv_from(&mut buf) {
             Ok((len, from)) => {
                 handle_datagram(&buf[..len], from, &mqtt_client, &mut sessions);
-                sync_origins(&mqtt_client, &sessions, &mut discovered);
+                sync_origins(&sessions, &mut reported);
             }
             Err(ref e)
                 if matches!(
@@ -247,7 +248,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
             }
         }
         reap_expired(&mqtt_client, &mut sessions);
-        sync_origins(&mqtt_client, &sessions, &mut discovered);
+        sync_origins(&sessions, &mut reported);
     }
 }
 
@@ -518,7 +519,7 @@ a=mediaclk:direct=0\r\n",
     }
 }
 
-/// Bring the DeviceRecord set into line with the sessions currently live.
+/// Bring presence into line with the sessions currently live. PLAN-3318.01.
 ///
 /// Reconciled rather than published inline, because a SAP device's document
 /// carries how many sessions it is sourcing — a number that changes when a
@@ -526,61 +527,35 @@ a=mediaclk:direct=0\r\n",
 /// hang a publish off. Reconciling from `sessions` means both paths are one
 /// path, and neither can leave the registry disagreeing with the bench.
 ///
-/// Cheap to call on every datagram: [`Register`] answers `None` for an origin
-/// whose document has not changed, so a bench announcing steadily publishes
-/// nothing at all.
-fn sync_origins(
-    mqtt_client: &rumqttc::Client,
-    sessions: &HashMap<(IpAddr, u16), Session>,
-    discovered: &mut Register,
-) {
-    let mut live: BTreeMap<IpAddr, usize> = BTreeMap::new();
-    for (origin, _) in sessions.keys() {
-        *live.entry(*origin).or_insert(0) += 1;
+/// Cheap to call on every datagram: `presence::seen` writes nothing for an
+/// origin that is already active, so a bench announcing steadily publishes
+/// nothing at all. An origin whose last session is reaped is `gone` — inactive
+/// since the reap, retained, rather than a deleted topic that forgets it was
+/// ever there.
+fn sync_origins(sessions: &HashMap<(IpAddr, u16), Session>, reported: &mut BTreeSet<String>) {
+    // Per origin: how many sessions, and the `{origin}` level its streams are
+    // filed under — the Discovered mirror joins those rows to presence there.
+    let mut live: BTreeMap<IpAddr, (usize, &str)> = BTreeMap::new();
+    for ((origin, _), session) in sessions {
+        live.entry(*origin).or_insert((0, session.host_seg.as_str())).0 += 1;
     }
 
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
-
-    for (origin, count) in &live {
+    let mut live_ids: BTreeSet<String> = BTreeSet::new();
+    for (origin, (count, host_seg)) in &live {
         let sighting = sap_sighting(*origin, *count);
-        match discovered.observe(&sighting, now_ms) {
-            Ok(Some(publication)) => {
-                let _ = mqtt_client.publish(
-                    publication.topic,
-                    rumqttc::QoS::AtLeastOnce,
-                    true,
-                    publication.payload.into_bytes(),
-                );
-            }
-            Ok(None) => {}
-            Err(e) => eprintln!("   ⚠️  [SAP] {origin} not published as a DeviceRecord: {e}"),
-        }
+        let detail = format!("APK.audio/System/Protocols/sap/Device/{host_seg}");
+        apk_plugin_runner::presence::seen(&sighting, Some(&detail));
+        live_ids.insert(sighting.device_id());
     }
 
-    // Origins with no sessions left. `device_ids` is what this agent has on
-    // the broker; anything in it that no live origin derives to has gone.
-    let live_ids: std::collections::HashSet<String> =
-        live.keys().map(|ip| sap_sighting(*ip, 0).device_id()).collect();
-    for stale in discovered.device_ids() {
-        if live_ids.contains(&stale) {
-            continue;
-        }
-        if let Some(publication) = discovered.retract_id(&stale) {
-            println!("   👋 [SAP] {stale} has no sessions left — clearing its DeviceRecord");
-            let _ = mqtt_client.publish(
-                publication.topic,
-                rumqttc::QoS::AtLeastOnce,
-                true,
-                Vec::new(),
-            );
-        }
+    for stale in reported.difference(&live_ids).cloned().collect::<Vec<_>>() {
+        println!("   👋 [SAP] {stale} has no sessions left — inactive");
+        apk_plugin_runner::presence::gone(&stale);
     }
+    *reported = live_ids;
 }
 
-/// One announcing node, as a DeviceRecord sighting.
+/// One announcing node, as a presence sighting.
 ///
 /// IDENTITY IS THE ORIGIN ADDRESS, and it is the only stable thing SAP offers:
 /// the protocol carries no serial, no model and no name for the node — `o=` is
@@ -588,8 +563,8 @@ fn sync_origins(
 /// Interface", which `element.rs::KEYWORDS` reads as source+destination.
 ///
 /// `count` does not reach `deviceId` — identity comes from the address alone —
-/// which is what lets the retraction path rebuild this sighting from an id
-/// with `0` and still name the right topic.
+/// and it rides in `notes`, which presence does not count as a change, so a
+/// session arriving or being reaped on a live origin is not a write.
 fn sap_sighting(origin: IpAddr, count: usize) -> Sighting {
     Sighting::new("sap", &origin.to_string())
         .class("Audio Interface")
