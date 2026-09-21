@@ -25,8 +25,8 @@
 //!
 //! # Topics
 //!
-//! One retained topic per attribute, matching the shape the Discovered-tab
-//! builder sweeps (the same v40 field-per-topic layout as `apkaudio-dnssd`):
+//! One topic per attribute, matching the shape the Discovered-tab builder
+//! sweeps (the same v40 field-per-topic layout as `apkaudio-dnssd`):
 //!
 //! ```text
 //! APK.audio/System/Protocols/sap/Device/{origin_ip}/{session}/{key}
@@ -35,6 +35,26 @@
 //! Grouping is by the announcing node's IP rather than by session, because one
 //! Dante device commonly announces every one of its transmit flows separately —
 //! the UI should show one device with N streams.
+//!
+//! **NONE OF IT IS KEPT.** These go out at QoS 0 with the retain flag clear —
+//! the one combination MQTT offers that the broker neither stores on the topic
+//! nor queues for an absent subscriber nor writes to its persistence file. A
+//! SAP announcement is a statement its source repeats every few seconds for as
+//! long as the stream is up; mirroring it into a retained topic turned a
+//! statement with an expiry into one without, and left the bus asserting a
+//! stream that had been switched off.
+//!
+//! Unkept, the announcement simply stops, and stopping IS the retraction.
+//! That is what makes the re-announcement load-bearing rather than redundant:
+//! every attribute is republished on every announcement, because a value the
+//! broker is not holding and the source does not repeat is a value no
+//! subscriber that arrives later can ever see. The cost is one announcement
+//! interval — 5–30s on observed AoIP gear — before a freshly connected viewer
+//! has the picture, and nothing at all when the stream goes away.
+//!
+//! Presence (`Discovery/sap/{origin}`) is the exception and stays retained: it
+//! belongs to `apk_plugin_runner`, is shared with every other plugin, and is
+//! the thing that says an origin has GONE rather than merely gone quiet.
 //!
 //! # Scope
 //!
@@ -97,10 +117,15 @@ const STREAM_KEYS: [&str; 16] = [
 ///
 /// SAP is periodic push with no goodbye guarantee — a device that is unplugged
 /// simply stops talking, and the `T`-flag deletion packet only arrives on a
-/// clean shutdown. Without an expiry the Discovered tab would accumulate ghosts
-/// forever. RFC 2974 suggests ten announcement intervals; observed AoIP gear
-/// announces every 5–30s, so five minutes covers a slow announcer with room to
-/// spare while still clearing a dead one promptly.
+/// clean shutdown.
+///
+/// This no longer governs when a stream leaves the bus; nothing is kept, so a
+/// stream is gone one announcement interval after it stops announcing. What it
+/// still governs is PRESENCE: how long an origin that has fallen silent is
+/// allowed to count as present before `sync_origins` calls it gone. RFC 2974
+/// suggests ten announcement intervals, and observed AoIP gear announces every
+/// 5–30s, so five minutes covers the slowest announcer without flapping a
+/// device that merely missed a few packets.
 const SESSION_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Socket read timeout — also the reaper tick, since expiry is checked on the
@@ -116,15 +141,6 @@ struct Session {
     /// re-announcement so `online_since` is a constant the session can be
     /// silent about.
     online_since: u64,
-    /// What was last published per attribute. SAP re-announces every few
-    /// seconds for as long as a stream is up, and all sixteen attributes used
-    /// to be rewritten each time — the log line already knew better and only
-    /// printed on the first sighting.
-    ///
-    /// Held on the session so `reap_expired` drops the memory with the row: a
-    /// map that outlived the retraction would leave a returning stream
-    /// publishing nothing, because everything still matches what was cleared.
-    published: HashMap<&'static str, String>,
 }
 
 
@@ -191,8 +207,9 @@ fn bind_listener() -> std::io::Result<UdpSocket> {
 
 /// Blocking listen loop — run on a dedicated thread.
 ///
-/// Publishes retained discovery topics as announcements arrive, and clears them
-/// when a session is deleted or goes quiet past [`SESSION_TIMEOUT`].
+/// Restates every announced session's attributes as the announcements arrive,
+/// keeping none of them, and forgets a session that is deleted or goes quiet
+/// past [`SESSION_TIMEOUT`].
 pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     let mut opts = rumqttc::MqttOptions::new("apkaudio-sap", mqtt_host, mqtt_port);
     opts.set_keep_alive(Duration::from_secs(30));
@@ -247,7 +264,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
                 return;
             }
         }
-        reap_expired(&mqtt_client, &mut sessions);
+        reap_expired(&mut sessions);
         sync_origins(&sessions, &mut reported);
     }
 }
@@ -283,10 +300,12 @@ fn handle_datagram(
 
     if packet.is_delete {
         // A deletion names the session by hash, not by name, so we can only
-        // clear what we ourselves filed under that hash.
+        // drop what we ourselves filed under that hash. Dropping the row is
+        // the whole retraction: nothing was kept, so there is nothing to
+        // delete on the broker — the attributes stop being restated and the
+        // session is off the bus by the next announcement interval.
         if let Some(session) = sessions.remove(&key) {
             println!("   👋 [SAP] session deleted: {} @ {}", session.stream_seg, packet.origin);
-            clear(mqtt_client, &session);
         }
         return;
     }
@@ -352,31 +371,29 @@ fn handle_datagram(
         );
     }
 
-    // The same rule the log line has always followed, applied to the topics.
-    let mut published = previous
-        .map(|s| s.published.clone())
-        .unwrap_or_else(|| HashMap::with_capacity(STREAM_KEYS.len()));
+    // EVERY attribute, EVERY announcement — the dedupe that used to live here
+    // is gone with the retain flag that justified it. Skipping an unchanged
+    // value costs nothing while the broker holds the last copy; unkept, it is
+    // the difference between a stream that is on the bus and one that was
+    // mentioned once. A SAP session's attributes are static for its whole life,
+    // so deduping here would publish each stream once and then leave every
+    // later subscriber with an empty tab in front of a running network.
     for (attr, value) in STREAM_KEYS.iter().zip(values) {
-        if published.get(attr).is_some_and(|prev| *prev == value) {
-            continue;
-        }
-        let _ = mqtt_client.publish(
-            format!("{prefix}/{attr}"),
-            rumqttc::QoS::AtLeastOnce,
-            true,
-            value.clone().into_bytes(),
-        );
-        published.insert(attr, value);
+        say(mqtt_client, format!("{prefix}/{attr}"), value.into_bytes());
     }
 
     sessions.insert(
         key,
-        Session { host_seg, stream_seg, last_seen: Instant::now(), online_since, published },
+        Session { host_seg, stream_seg, last_seen: Instant::now(), online_since },
     );
 }
 
-/// Clear sessions that have stopped announcing.
-fn reap_expired(mqtt_client: &rumqttc::Client, sessions: &mut HashMap<(IpAddr, u16), Session>) {
+/// Drop sessions that have stopped announcing.
+///
+/// No longer publishes anything: an unkept attribute retracts itself by not
+/// being restated, so this exists to keep `sessions` honest — and `sessions`
+/// is what `sync_origins` reads to decide which origins are still present.
+fn reap_expired(sessions: &mut HashMap<(IpAddr, u16), Session>) {
     let now = Instant::now();
     let expired: Vec<(IpAddr, u16)> = sessions
         .iter()
@@ -387,34 +404,59 @@ fn reap_expired(mqtt_client: &rumqttc::Client, sessions: &mut HashMap<(IpAddr, u
     for key in expired {
         if let Some(session) = sessions.remove(&key) {
             println!(
-                "   ⌛ [SAP] {} @ {} stopped announcing — clearing",
+                "   ⌛ [SAP] {} @ {} stopped announcing — dropped",
                 session.stream_seg, key.0
             );
-            clear(mqtt_client, &session);
         }
     }
 }
 
-/// Publish empty retained payloads, which the broker treats as a delete — a
-/// vanished stream leaves no ghost row in the Discovered tab.
-fn clear(mqtt_client: &rumqttc::Client, session: &Session) {
-    let prefix = format!(
-        "APK.audio/System/Protocols/sap/Device/{}/{}",
-        session.host_seg, session.stream_seg
-    );
-    for attr in STREAM_KEYS {
-        let _ = mqtt_client.publish(
-            format!("{prefix}/{attr}"),
-            rumqttc::QoS::AtLeastOnce,
-            true,
-            Vec::new(),
-        );
-    }
+/// Every publish this agent makes: at most once, never retained, never stored.
+///
+/// One helper rather than the flag pair repeated at each call site, so "unkept"
+/// is a property of the agent that a later edit cannot half-apply by forgetting
+/// an argument.
+fn say(mqtt_client: &rumqttc::Client, topic: impl Into<String>, payload: impl Into<Vec<u8>>) {
+    let _ = mqtt_client.publish(topic.into(), rumqttc::QoS::AtMostOnce, false, payload.into());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The unkept policy, enforced rather than merely documented.
+    ///
+    /// Every publish in this agent goes through `say`, which is the single
+    /// place the QoS and retain flags are chosen. Every OTHER agent in this
+    /// tree publishes retained at QoS 1, so reaching for the client directly
+    /// is the natural thing for a later edit to do — and one such call would
+    /// put a SAP announcement back into the broker's store, where it keeps answering
+    /// after the thing it describes is off the network. That is the exact
+    /// failure this module exists to prevent, so it is checked at the source
+    /// rather than left to review.
+    ///
+    /// The needles are assembled at runtime: spelled out literally they would
+    /// appear in this test and match themselves.
+    #[test]
+    fn nothing_this_agent_publishes_is_kept() {
+        let source = include_str!("lib.rs");
+        let call = format!(".{}(", "publish");
+        assert_eq!(
+            source.matches(&call).count(),
+            1,
+            "every publish must go through say(); found a direct client call"
+        );
+
+        let unkept = format!("QoS::At{}Once, false", "Most");
+        assert!(source.contains(&unkept), "say() must publish QoS 0, not retained");
+
+        for kept in [format!("At{}Once", "Least"), format!("Exactly{}", "Once")] {
+            assert!(
+                !source.contains(&kept),
+                "{kept} would queue this agent's messages for absent subscribers"
+            );
+        }
+    }
 
     #[test]
     fn sanitize_segment_neutralises_topic_metacharacters() {
