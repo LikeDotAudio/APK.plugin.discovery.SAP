@@ -2,7 +2,7 @@
 name = "apkaudio-sap"
 version = "0.1.0"
 edition.workspace = true
-workspace = "../../APK:plugins:Build/SRC"
+workspace = "../../../discovery/SRC"
 
 # Passive multicast listen only — no announcement transmit, no RTP.
 # The SDP parser is shared with apkaudio-ravenna rather than duplicated: the two
@@ -10,9 +10,9 @@ workspace = "../../APK:plugins:Build/SRC"
 # vs. SAP push), not about what one says.
 [dependencies]
 # The container entry point in src/bin/apk-sap.rs (PLAN-3316.01).
-apk-plugin-runner = { path = "../../APK:plugins:Build/SRC/RUNNER" }
-apkaudio-contracts = { path = "../../APK:BareMetal/SRC/contracts/rust" }
+apk-plugin-runner = { path = "../../../discovery/SRC/RUNNER" }
+apkaudio-contracts = { path = "../../../BareMetal/SRC/contracts/rust" }
 rumqttc = "0.24"
 socket2 = "0.6"
 if-addrs = "0.15"
-apkaudio-ravenna = { path = "../../APK:plugin:RAVENNA/SRC" }
+apkaudio-ravenna = { path = "../../plugin:RAVENNA/SRC" }
