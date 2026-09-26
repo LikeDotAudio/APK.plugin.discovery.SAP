@@ -13,6 +13,7 @@ workspace = "../../../discovery/SRC"
 apk-plugin-runner = { path = "../../../discovery/SRC/RUNNER" }
 apkaudio-contracts = { path = "../../../BareMetal/SRC/contracts/rust" }
 rumqttc = "0.24"
+serde_json = "1"
 socket2 = "0.6"
 if-addrs = "0.15"
 apkaudio-ravenna = { path = "../../plugin:RAVENNA/SRC" }

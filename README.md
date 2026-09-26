@@ -8,7 +8,7 @@ SAP passive multicast listener, one container.
 | **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.plugin.discovery.SAP.git) — bin `apk-sap`; built by the shared plugin image |
 | **Profile** | `discovery` |
 | **Talks to** | the broker only |
-| **Publishing** | **announcements are not kept** — QoS 0, retain clear, restated on every announcement |
+| **Publishing** | one JSON document per announcing device — **not kept**: QoS 0, retain clear, said on change + every 30s |
 
 Was a thread in `workers/discovery.rs`. Moved into its own container by PLAN-3316.01.
 
@@ -20,26 +20,42 @@ the `T`-flag deletion packet only arrives on a clean shutdown. Mirroring that
 into a **retained** topic turned a statement with an expiry into one without,
 and left the bus asserting a stream that had been switched off.
 
-So the `Device/{origin}/{session}/{key}` topics now go out at **QoS 0 with the
-retain flag clear**: the broker does not store them on the topic, does not queue
-them for an absent subscriber and does not write them to its persistence file.
-**Stopping is the retraction.** Every attribute is restated on every
-announcement, because a value the broker is not holding and the source does not
-repeat is a value no later subscriber can ever see.
+So each announcing device is **one topic holding one JSON document**:
+
+```
+APK.audio/System/Protocols/sap/Device/{origin_ip}
+{ origin, announced_via, session_count, status, last_online, online_since,
+  presence_topic,
+  sessions: { "<session name>": { session, origin, udp_source, msg_id,
+      payload_type, format, codec, sample_rate, channels, destination,
+      rtp_port, ptime_ms, clock_domain, refclk, direction,
+      sdp_origin: { username, session_id, session_version, net_type,
+                    addr_type, address },
+      attributes: [ every a= line ], online_since, sdp: "<verbatim>" } } }
+```
+
+Everything the announcement said is in there: the SAP header, the parsed
+stream, the `o=` line broken out, every `a=` attribute, and the SDP verbatim.
+It used to be sixteen topics per session, all rewritten on every announcement.
+
+It goes out at **QoS 0 with the retain flag clear**: the broker does not store
+it, does not queue it and does not persist it. **Stopping is the retraction.**
 
 | | |
 |---|---|
-| A fresh subscriber | has the stream after one announcement interval (5–30s on observed AoIP gear) |
-| A stream that stops | is off the bus within one interval; no ghost row, nothing to clear |
-| A live subscriber | (`Manager.py` on `System/Protocols/+/Device/#`) sees every announcement as before |
+| An announcement that changes nothing | writes nothing |
+| A session added, changed or deleted | re-says the device's document at once |
+| A fresh subscriber | has the device within the 30s restate |
+| A device whose last session is gone | is not said again; nothing to clear |
 
-`SESSION_TIMEOUT` (300s) no longer governs when a stream leaves the bus — nothing
-is kept, so that happens on its own. It now governs **presence** only: how long a
-silent origin counts as present before `sync_origins` calls it gone.
+A session is in its device's document only while it has been heard in the last
+**60s** (`FRESH`), so a stopped stream is gone within a minute.
+`SESSION_TIMEOUT` (300s) governs **presence** only: how long a silent origin
+counts as present before `sync_origins` calls it gone.
 
-Presence at `Discovery/sap/{origin}` stays retained. It belongs to
-`apk-plugin-runner`, is shared with every plugin, and is the thing that says an
-origin has *gone* rather than merely gone quiet.
+There is no retained `presence_topic` leaf under the device any more: the link
+rides inside the document. Presence itself (`Discovery/sap/{origin}`) belongs to
+`apk-plugin-runner` and is shared with every plugin.
 
 `lib.rs::nothing_this_agent_publishes_is_kept` enforces this at the source: one
 publish call in the crate, and it is `say`.

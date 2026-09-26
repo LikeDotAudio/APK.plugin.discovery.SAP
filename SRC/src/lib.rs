@@ -25,36 +25,33 @@
 //!
 //! # Topics
 //!
-//! One topic per attribute, matching the shape the Discovered-tab builder
-//! sweeps (the same v40 field-per-topic layout as `apkaudio-dnssd`):
+//! ONE TOPIC PER ANNOUNCING DEVICE, AND ITS PAYLOAD IS ONE JSON OBJECT:
 //!
 //! ```text
-//! APK.audio/System/Protocols/sap/Device/{origin_ip}/{session}/{key}
+//! APK.audio/System/Protocols/sap/Device/{origin_ip}   ← { origin, …, sessions: { name: {…} } }
 //! ```
 //!
-//! Grouping is by the announcing node's IP rather than by session, because one
-//! Dante device commonly announces every one of its transmit flows separately —
-//! the UI should show one device with N streams.
+//! It used to be sixteen topics per session, every one rewritten on every
+//! announcement. The device is the node ORIGINATING the announcements, and one
+//! node announces many sessions, so its document carries every session it is
+//! announcing — each with everything the announcement said: the SAP header, the
+//! fields read out of the SDP, the `o=` line broken out, every `a=` attribute,
+//! and the SDP itself verbatim.
 //!
-//! **NONE OF IT IS KEPT.** These go out at QoS 0 with the retain flag clear —
-//! the one combination MQTT offers that the broker neither stores on the topic
-//! nor queues for an absent subscriber nor writes to its persistence file. A
-//! SAP announcement is a statement its source repeats every few seconds for as
-//! long as the stream is up; mirroring it into a retained topic turned a
-//! statement with an expiry into one without, and left the bus asserting a
-//! stream that had been switched off.
+//! **NONE OF IT IS KEPT.** QoS 0 with the retain flag clear — the one
+//! combination MQTT offers that the broker neither stores on the topic nor
+//! queues for an absent subscriber nor writes to its persistence file. A SAP
+//! announcement is a statement its source repeats for as long as the stream is
+//! up; stopping is the retraction.
 //!
-//! Unkept, the announcement simply stops, and stopping IS the retraction.
-//! That is what makes the re-announcement load-bearing rather than redundant:
-//! every attribute is republished on every announcement, because a value the
-//! broker is not holding and the source does not repeat is a value no
-//! subscriber that arrives later can ever see. The cost is one announcement
-//! interval — 5–30s on observed AoIP gear — before a freshly connected viewer
-//! has the picture, and nothing at all when the stream goes away.
+//! A document is said when it CHANGES and otherwise restated every
+//! [`RESTATE`], so a subscriber that connects later has the picture within one
+//! restate without a steady announcer producing a message per packet.
 //!
-//! Presence (`Discovery/sap/{origin}`) is the exception and stays retained: it
-//! belongs to `apk_plugin_runner`, is shared with every other plugin, and is
-//! the thing that says an origin has GONE rather than merely gone quiet.
+//! Presence (`Discovery/sap/{origin}`) belongs to `apk_plugin_runner`, is shared
+//! with every other plugin, and is the thing that says an origin has GONE rather
+//! than merely gone quiet. Its topic rides INSIDE the document as
+//! `presence_topic` rather than as a retained leaf beside it.
 //!
 //! # Scope
 //!
@@ -89,30 +86,6 @@ const SAP_GROUPS: [Ipv4Addr; 3] = [
 
 const SAP_PORT: u16 = 9875;
 
-/// Retained attribute keys per stream. Order here is the UI column order, and
-/// the first ten deliberately match `apkaudio-ravenna`'s so the two protocols'
-/// streams are readable side by side.
-const STREAM_KEYS: [&str; 16] = [
-    "stream",
-    "format",
-    "sample_rate",
-    "channels",
-    "destination",
-    "rtp_port",
-    "ptime_ms",
-    "clock_domain",
-    "refclk",
-    "direction",
-    "source",
-    "announced_via",
-    "msg_id",
-    "status",
-    // `-1` while the session is announcing — see
-    // `apkaudio_contracts::presence`.
-    "last_online",
-    "online_since",
-];
-
 /// How long a session survives without being re-announced.
 ///
 /// SAP is periodic push with no goodbye guarantee — a device that is unplugged
@@ -132,15 +105,28 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(300);
 /// same loop rather than from a second thread holding a lock.
 const RECV_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// What we published for one announced session, so it can be cleared again.
+/// How often every live device document is said again when nothing changed.
+/// Unkept, a document is on the bus only while it keeps being said.
+const RESTATE: Duration = Duration::from_secs(30);
+
+/// How recently a session must have been heard to be in its device's document.
+/// Two restates: announcers repeat every 5–30s, so a live session is always
+/// inside it, and a stopped one is out of the document within a minute rather
+/// than lingering for the whole [`SESSION_TIMEOUT`] presence grace.
+const FRESH: Duration = Duration::from_secs(60);
+
+/// One announced session, as last heard.
 struct Session {
     host_seg: String,
-    stream_seg: String,
+    /// `s=`, or `session-{msg_id}` when the announcer left it blank.
+    name: String,
     last_seen: Instant,
     /// Unix seconds this spell of announcing began, carried across every
     /// re-announcement so `online_since` is a constant the session can be
     /// silent about.
     online_since: u64,
+    /// Everything the announcement said about this session.
+    detail: serde_json::Value,
 }
 
 
@@ -246,12 +232,16 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     // how many sessions it is sourcing. `reported` is which origins this agent
     // has told the presence tracker about, so a reaped one can be said gone.
     let mut reported: BTreeSet<String> = BTreeSet::new();
+    // The document last said per origin, so an announcement that changes
+    // nothing writes nothing.
+    let mut said: HashMap<IpAddr, String> = HashMap::new();
+    let mut last_restate = Instant::now();
     let mut buf = [0u8; 8192];
 
     loop {
         match socket.recv_from(&mut buf) {
             Ok((len, from)) => {
-                handle_datagram(&buf[..len], from, &mqtt_client, &mut sessions);
+                handle_datagram(&buf[..len], from, &mut sessions);
                 sync_origins(&sessions, &mut reported);
             }
             Err(ref e)
@@ -266,14 +256,104 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
         }
         reap_expired(&mut sessions);
         sync_origins(&sessions, &mut reported);
+        let restate = last_restate.elapsed() >= RESTATE;
+        if restate {
+            last_restate = Instant::now();
+        }
+        say_origins(&mqtt_client, &sessions, &mut said, restate);
     }
+}
+
+/// The one topic an origin is said on. No leaf below it: the payload is the
+/// device.
+fn device_topic(host_seg: &str) -> String {
+    format!("APK.audio/System/Protocols/sap/Device/{host_seg}")
+}
+
+/// Say each origin's document if it changed — or every one when `restate`.
+/// An origin with no sessions left is simply not said again.
+fn say_origins(
+    mqtt_client: &rumqttc::Client,
+    sessions: &HashMap<(IpAddr, u16), Session>,
+    said: &mut HashMap<IpAddr, String>,
+    restate: bool,
+) {
+    let mut by_origin: BTreeMap<IpAddr, Vec<&Session>> = BTreeMap::new();
+    for ((origin, _), session) in sessions {
+        if session.last_seen.elapsed() <= FRESH {
+            by_origin.entry(*origin).or_default().push(session);
+        }
+    }
+    said.retain(|origin, _| by_origin.contains_key(origin));
+
+    for (origin, mut live) in by_origin {
+        live.sort_by(|a, b| a.name.cmp(&b.name));
+        let document = origin_document(origin, &live).to_string();
+        if restate || said.get(&origin) != Some(&document) {
+            say(mqtt_client, device_topic(&live[0].host_seg), document.clone());
+            said.insert(origin, document);
+        }
+    }
+}
+
+/// One announcing device and every session it is announcing, as one object.
+fn origin_document(origin: IpAddr, live: &[&Session]) -> serde_json::Value {
+    let mut sessions = serde_json::Map::new();
+    for session in live {
+        // Two sessions may share a name; the second keeps its msg id so
+        // neither overwrites the other.
+        let mut key = session.name.clone();
+        if sessions.contains_key(&key) {
+            let id = session.detail["msg_id"].as_str().unwrap_or("?");
+            key = format!("{key} (#{id})");
+        }
+        sessions.insert(key, session.detail.clone());
+    }
+    let online_since = live.iter().map(|s| s.online_since).min().unwrap_or(0);
+    serde_json::json!({
+        "origin": origin.to_string(),
+        "announced_via": "SAP",
+        "session_count": live.len(),
+        "status": "identified",
+        // `-1` while the origin is announcing — see `apkaudio_contracts::presence`.
+        "last_online": presence::ONLINE_NOW,
+        "online_since": online_since,
+        "presence_topic": sap_sighting(origin, live.len()).topic().ok(),
+        "sessions": sessions,
+    })
+}
+
+/// The SDP's `o=` line broken into its six RFC 4566 fields.
+fn sdp_origin(sdp: &str) -> serde_json::Value {
+    let Some(line) = sdp.lines().find_map(|l| l.trim().strip_prefix("o=")) else {
+        return serde_json::Value::Null;
+    };
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let at = |i: usize| f.get(i).copied().unwrap_or("");
+    serde_json::json!({
+        "username": at(0),
+        "session_id": at(1),
+        "session_version": at(2),
+        "net_type": at(3),
+        "addr_type": at(4),
+        "address": at(5),
+    })
+}
+
+/// Every `a=` line, in order, as written. The parsed fields above read a few
+/// of these; the rest (framecount, mediaclk, sync-time, source-filter, …) are
+/// still what the device said.
+fn sdp_attributes(sdp: &str) -> Vec<String> {
+    sdp.lines()
+        .filter_map(|l| l.trim().strip_prefix("a="))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Decode one datagram and publish or clear the session it describes.
 fn handle_datagram(
     datagram: &[u8],
     from: SocketAddr,
-    mqtt_client: &rumqttc::Client,
     sessions: &mut HashMap<(IpAddr, u16), Session>,
 ) {
     let packet = match sap::parse(datagram) {
@@ -305,7 +385,7 @@ fn handle_datagram(
         // delete on the broker — the attributes stop being restated and the
         // session is off the bus by the next announcement interval.
         if let Some(session) = sessions.remove(&key) {
-            println!("   👋 [SAP] session deleted: {} @ {}", session.stream_seg, packet.origin);
+            println!("   👋 [SAP] session deleted: {} @ {}", session.name, packet.origin);
         }
         return;
     }
@@ -326,8 +406,6 @@ fn handle_datagram(
     };
 
     let host_seg = sanitize_segment(&packet.origin.to_string());
-    let stream_seg = sanitize_segment(&session_name);
-    let prefix = format!("APK.audio/System/Protocols/sap/Device/{host_seg}/{stream_seg}");
 
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -338,25 +416,6 @@ fn handle_datagram(
     // after a silence gets a new spell rather than resuming the old one.
     let previous = sessions.get(&key);
     let online_since = previous.map(|s| s.online_since).unwrap_or(now_secs);
-
-    let values = [
-        session_name.clone(),
-        stream.format_summary(),
-        stream.sample_rate.to_string(),
-        stream.channels.to_string(),
-        stream.destination.clone(),
-        stream.rtp_port.to_string(),
-        stream.ptime_ms.clone(),
-        stream.clock_domain.clone(),
-        stream.refclk.clone(),
-        stream.direction.clone(),
-        packet.origin.to_string(),
-        "SAP".to_string(),
-        format!("{:04X}", packet.msg_id),
-        "identified".to_string(),
-        presence::ONLINE_NOW.to_string(),
-        online_since.to_string(),
-    ];
 
     // SAP re-announces every few seconds; only log a session the first time it
     // is seen, or the console becomes unreadable within a minute.
@@ -371,20 +430,33 @@ fn handle_datagram(
         );
     }
 
-    // EVERY attribute, EVERY announcement — the dedupe that used to live here
-    // is gone with the retain flag that justified it. Skipping an unchanged
-    // value costs nothing while the broker holds the last copy; unkept, it is
-    // the difference between a stream that is on the bus and one that was
-    // mentioned once. A SAP session's attributes are static for its whole life,
-    // so deduping here would publish each stream once and then leave every
-    // later subscriber with an empty tab in front of a running network.
-    for (attr, value) in STREAM_KEYS.iter().zip(values) {
-        say(mqtt_client, format!("{prefix}/{attr}"), value.into_bytes());
-    }
+    // Everything the announcement said. No `last_seen` or packet count here:
+    // a field that moves on every packet would make every packet a change.
+    let detail = serde_json::json!({
+        "session": session_name,
+        "origin": packet.origin.to_string(),
+        "udp_source": from.to_string(),
+        "msg_id": format!("{:04X}", packet.msg_id),
+        "payload_type": if packet.payload_type.is_empty() { "application/sdp" } else { packet.payload_type.as_str() },
+        "format": stream.format_summary(),
+        "codec": stream.codec,
+        "sample_rate": stream.sample_rate,
+        "channels": stream.channels,
+        "destination": stream.destination,
+        "rtp_port": stream.rtp_port,
+        "ptime_ms": stream.ptime_ms,
+        "clock_domain": stream.clock_domain,
+        "refclk": stream.refclk,
+        "direction": stream.direction,
+        "sdp_origin": sdp_origin(&packet.payload),
+        "attributes": sdp_attributes(&packet.payload),
+        "online_since": online_since,
+        "sdp": packet.payload,
+    });
 
     sessions.insert(
         key,
-        Session { host_seg, stream_seg, last_seen: Instant::now(), online_since },
+        Session { host_seg, name: session_name, last_seen: Instant::now(), online_since, detail },
     );
 }
 
@@ -405,7 +477,7 @@ fn reap_expired(sessions: &mut HashMap<(IpAddr, u16), Session>) {
         if let Some(session) = sessions.remove(&key) {
             println!(
                 "   ⌛ [SAP] {} @ {} stopped announcing — dropped",
-                session.stream_seg, key.0
+                session.name, key.0
             );
         }
     }
@@ -509,9 +581,37 @@ a=mediaclk:direct=0\r\n";
         assert_eq!(stream.clock_domain, "PTPv2 0");
         assert_eq!(stream.direction, "recvonly");
 
-        // The topic this lands on. Parentheses are legal in a topic segment;
-        // only the spaces need neutralising.
-        assert_eq!(sanitize_segment(&stream.session), "Digital_inputs_1-2__42-04-BA");
+        // Everything the SDP said beyond the parsed fields survives.
+        let origin = sdp_origin(&packet.payload);
+        assert_eq!(origin["session_id"], "6");
+        assert_eq!(origin["address"], "44.44.44.173");
+        let attributes = sdp_attributes(&packet.payload);
+        assert!(attributes.contains(&"framecount:48".to_string()));
+        assert!(attributes.contains(&"mediaclk:direct=0".to_string()));
+    }
+
+    /// One topic per announcing device, sessions inside it.
+    #[test]
+    fn a_device_is_one_topic_holding_its_sessions() {
+        assert_eq!(device_topic("44_44_44_173"), "APK.audio/System/Protocols/sap/Device/44_44_44_173");
+
+        let mut sessions = HashMap::new();
+        for (msg_id, _) in [(7u16, ()), (8, ())] {
+            let from: SocketAddr = "44.44.44.173:9875".parse().unwrap();
+            let mut datagram = BENCH_ANNOUNCEMENT.to_vec();
+            datagram[3] = msg_id as u8;
+            handle_datagram(&datagram, from, &mut sessions);
+        }
+        let origin: IpAddr = "44.44.44.173".parse().unwrap();
+        let live: Vec<&Session> = sessions.values().collect();
+        let doc = origin_document(origin, &live);
+        assert_eq!(doc["session_count"], 2);
+        let names: Vec<&String> = doc["sessions"].as_object().unwrap().keys().collect();
+        assert_eq!(names.len(), 2, "same-named sessions must not overwrite each other");
+        let one = &doc["sessions"]["Digital inputs 1-2 (42-04-BA)"];
+        assert_eq!(one["destination"], "239.5.44.173");
+        assert_eq!(one["origin"], "44.44.44.173");
+        assert!(one["sdp"].as_str().unwrap().starts_with("v=0"));
     }
 
     /// The end-to-end shape for a Dante-style announcement, which differs from
@@ -575,18 +675,17 @@ a=mediaclk:direct=0\r\n",
 /// since the reap, retained, rather than a deleted topic that forgets it was
 /// ever there.
 fn sync_origins(sessions: &HashMap<(IpAddr, u16), Session>, reported: &mut BTreeSet<String>) {
-    // Per origin: how many sessions, and the `{origin}` level its streams are
-    // filed under — the Discovered mirror joins those rows to presence there.
-    let mut live: BTreeMap<IpAddr, (usize, &str)> = BTreeMap::new();
-    for ((origin, _), session) in sessions {
-        live.entry(*origin).or_insert((0, session.host_seg.as_str())).0 += 1;
+    let mut live: BTreeMap<IpAddr, usize> = BTreeMap::new();
+    for (origin, _) in sessions.keys() {
+        *live.entry(*origin).or_insert(0) += 1;
     }
 
+    // No detail prefix: it would write a RETAINED `{device}/presence_topic`
+    // leaf. The link rides inside the device document instead.
     let mut live_ids: BTreeSet<String> = BTreeSet::new();
-    for (origin, (count, host_seg)) in &live {
+    for (origin, count) in &live {
         let sighting = sap_sighting(*origin, *count);
-        let detail = format!("APK.audio/System/Protocols/sap/Device/{host_seg}");
-        apk_plugin_runner::presence::seen(&sighting, Some(&detail));
+        apk_plugin_runner::presence::seen(&sighting, None);
         live_ids.insert(sighting.device_id());
     }
 
