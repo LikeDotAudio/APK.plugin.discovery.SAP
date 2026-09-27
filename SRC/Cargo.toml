@@ -16,4 +16,4 @@ rumqttc = "0.24"
 serde_json = "1"
 socket2 = "0.6"
 if-addrs = "0.15"
-apkaudio-ravenna = { path = "../../plugin:RAVENNA/SRC" }
+apkaudio-ravenna = { path = "../../PLUGIN:RAVENNA/SRC" }
