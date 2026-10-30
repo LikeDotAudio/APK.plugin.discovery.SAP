@@ -14,7 +14,7 @@ one JSON document per announcing device on the bus. It never transmits.
 | **Listens on** | UDP 9875, joined to `239.255.255.255`, `224.2.127.254` and `239.195.255.255` on every IPv4 interface (`SAP_GROUPS` in `SRC/src/lib.rs`) |
 | **Talks to** | the broker only (`MQTT_HOST` / `MQTT_PORT`) |
 | **Publishing** | one JSON document per announcing device — **not kept**: QoS 0, retain clear, said on change + every 30 s |
-| **GUI** | `SRC/gui/manifest.json` files the `sap` family under tab `3_SAP` in the `7_Device_Consoles` tree; the panel is `SRC/gui/sap/sap.json` |
+| **GUI** | `SRC/gui/manifest.json` files the `sap` family under tab `3_SAP` in the `7_Device_Consoles` tree; the panel is `SRC/gui/sap/sap.json`. `apk-sap.rs` names `panels = [sap]`: each announcing origin's document (`device_depth: 1`, `device_document: true`) is shown whole in its own panel, retained at `APK.audio/System/Gui/Panels/sap-<origin>`, emptied when the document's `last_online` reads offline or after `panels_expire_after_s` (120 s) of silence |
 
 Was a thread in `workers/discovery.rs`. Moved into its own container by PLAN-3316.01.
 
