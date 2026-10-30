@@ -19,6 +19,13 @@ services:
       file: "../../../DISCOVERY.Engine/Docker/plugin-base.yml"
       service: plugin-host
     container_name: Plugin-SAP
+    # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
+    # these with docker inspect, so its purpose and endpoint panes keep no list.
+    labels:
+      audio.apk.purpose: "SAP passive multicast listener"
+      audio.apk.purpose.what: "apk-sap on host networking, listening to SAP announcements on multicast and publishing the SDP stream descriptions they carry."
+      audio.apk.purpose.why: "SAP is how AES67 senders advertise a stream. Without it those streams exist on the wire and nowhere on the bus."
+      audio.apk.endpoint.1: "copy udp://239.255.255.255:9875 SAP announcement multicast socket"
     command: ["apk-sap"]
     profiles: [discovery]
 
