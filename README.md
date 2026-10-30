@@ -4,6 +4,8 @@ SAP passive multicast listener, one container. It hears the SDP that Dante (in
 AES67 mode) and other AoIP gear pushes to the SAP groups on UDP 9875, and says
 one JSON document per announcing device on the bus. It never transmits.
 
+**Wiki:** [Documentation/README.md](Documentation/README.md) — principles, architecture and delivery, each checked against the code.
+
 | | |
 |---|---|
 | **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: the service `extends` `plugin-host` in `PODS/POD.THICK/DISCOVERY.Engine/Docker/plugin-base.yml` and runs the `apk-sap` binary from the shared plugin image that `DISCOVERY.Engine/Docker/Dockerfile` builds |
