@@ -236,13 +236,25 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     // nothing writes nothing.
     let mut said: HashMap<IpAddr, String> = HashMap::new();
     let mut last_restate = Instant::now();
+    // Origin IP → MAC, read off the host's ARP table (identity = MAC, never IP;
+    // see `sap_sighting`). Re-read at most once per RECV_TIMEOUT.
+    let mut macs: HashMap<IpAddr, String> = HashMap::new();
+    let mut last_arp: Option<Instant> = None;
     let mut buf = [0u8; 8192];
 
     loop {
+        // THE STALL WATCHDOG. The loop turns at least every RECV_TIMEOUT even
+        // on a silent network, so a loop that wedges without returning is now
+        // an exit the container restarts (APK_PLUGIN_STALL_SECS).
+        apk_plugin_runner::tick();
+        if last_arp.map_or(true, |t| t.elapsed() >= RECV_TIMEOUT) {
+            last_arp = Some(Instant::now());
+            macs = read_arp();
+        }
         match socket.recv_from(&mut buf) {
             Ok((len, from)) => {
                 handle_datagram(&buf[..len], from, &mut sessions);
-                sync_origins(&sessions, &mut reported);
+                sync_origins(&sessions, &macs, &mut reported);
             }
             Err(ref e)
                 if matches!(
@@ -255,12 +267,12 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
             }
         }
         reap_expired(&mut sessions);
-        sync_origins(&sessions, &mut reported);
+        sync_origins(&sessions, &macs, &mut reported);
         let restate = last_restate.elapsed() >= RESTATE;
         if restate {
             last_restate = Instant::now();
         }
-        say_origins(&mqtt_client, &sessions, &mut said, restate);
+        say_origins(&mqtt_client, &sessions, &macs, &mut said, restate);
     }
 }
 
@@ -275,6 +287,7 @@ fn device_topic(host_seg: &str) -> String {
 fn say_origins(
     mqtt_client: &rumqttc::Client,
     sessions: &HashMap<(IpAddr, u16), Session>,
+    macs: &HashMap<IpAddr, String>,
     said: &mut HashMap<IpAddr, String>,
     restate: bool,
 ) {
@@ -288,7 +301,7 @@ fn say_origins(
 
     for (origin, mut live) in by_origin {
         live.sort_by(|a, b| a.name.cmp(&b.name));
-        let document = origin_document(origin, &live).to_string();
+        let document = origin_document(origin, macs.get(&origin).map(String::as_str), &live).to_string();
         if restate || said.get(&origin) != Some(&document) {
             say(mqtt_client, device_topic(&live[0].host_seg), document.clone());
             said.insert(origin, document);
@@ -297,7 +310,7 @@ fn say_origins(
 }
 
 /// One announcing device and every session it is announcing, as one object.
-fn origin_document(origin: IpAddr, live: &[&Session]) -> serde_json::Value {
+fn origin_document(origin: IpAddr, mac: Option<&str>, live: &[&Session]) -> serde_json::Value {
     let mut sessions = serde_json::Map::new();
     for session in live {
         // Two sessions may share a name; the second keeps its msg id so
@@ -312,13 +325,16 @@ fn origin_document(origin: IpAddr, live: &[&Session]) -> serde_json::Value {
     let online_since = live.iter().map(|s| s.online_since).min().unwrap_or(0);
     serde_json::json!({
         "origin": origin.to_string(),
+        // From the host's ARP table, not from SAP — null until the kernel has
+        // a complete entry for the origin (a routed origin never has one).
+        "mac": mac,
         "announced_via": "SAP",
         "session_count": live.len(),
         "status": "identified",
         // `-1` while the origin is announcing — see `apkaudio_contracts::presence`.
         "last_online": presence::ONLINE_NOW,
         "online_since": online_since,
-        "presence_topic": sap_sighting(origin, live.len()).topic().ok(),
+        "presence_topic": sap_sighting(origin, live.len(), mac).topic().ok(),
         "sessions": sessions,
     })
 }
@@ -604,7 +620,7 @@ a=mediaclk:direct=0\r\n";
         }
         let origin: IpAddr = "44.44.44.173".parse().unwrap();
         let live: Vec<&Session> = sessions.values().collect();
-        let doc = origin_document(origin, &live);
+        let doc = origin_document(origin, None, &live);
         assert_eq!(doc["session_count"], 2);
         let names: Vec<&String> = doc["sessions"].as_object().unwrap().keys().collect();
         assert_eq!(names.len(), 2, "same-named sessions must not overwrite each other");
@@ -650,6 +666,23 @@ a=mediaclk:direct=0\r\n",
         assert_eq!(sanitize_segment(&stream.session), "DanteDesk___2");
     }
 
+    /// Identity is the MAC once the ARP table has one; the IP only stands in.
+    #[test]
+    fn identity_is_the_mac_from_the_arp_table() {
+        let arp = "IP address       HW type     Flags       HW address            Mask     Device\n\
+44.44.44.173     0x1         0x2         00:1d:c1:50:01:3b     *        eno1\n\
+44.44.44.99      0x1         0x0         00:00:00:00:00:00     *        eno1\n";
+        let macs = parse_arp(arp);
+        let origin: IpAddr = "44.44.44.173".parse().unwrap();
+        assert_eq!(macs.get(&origin).map(String::as_str), Some("00:1D:C1:50:01:3B"));
+        assert!(!macs.contains_key(&"44.44.44.99".parse::<IpAddr>().unwrap()), "incomplete entry is not a neighbour");
+
+        let by_mac = sap_sighting(origin, 1, macs.get(&origin).map(String::as_str));
+        let moved = sap_sighting("44.44.44.200".parse().unwrap(), 3, Some("00:1D:C1:50:01:3B"));
+        assert_eq!(by_mac.device_id(), moved.device_id(), "a new DHCP lease is the same device");
+        assert_ne!(by_mac.device_id(), sap_sighting(origin, 1, None).device_id());
+    }
+
     /// SAP is not audio-only. A video session on 9875 must not be filed as an
     /// AES67 stream just because it arrived on the audio-discovery port.
     #[test]
@@ -674,7 +707,11 @@ a=mediaclk:direct=0\r\n",
 /// nothing at all. An origin whose last session is reaped is `gone` — inactive
 /// since the reap, retained, rather than a deleted topic that forgets it was
 /// ever there.
-fn sync_origins(sessions: &HashMap<(IpAddr, u16), Session>, reported: &mut BTreeSet<String>) {
+fn sync_origins(
+    sessions: &HashMap<(IpAddr, u16), Session>,
+    macs: &HashMap<IpAddr, String>,
+    reported: &mut BTreeSet<String>,
+) {
     let mut live: BTreeMap<IpAddr, usize> = BTreeMap::new();
     for (origin, _) in sessions.keys() {
         *live.entry(*origin).or_insert(0) += 1;
@@ -684,7 +721,7 @@ fn sync_origins(sessions: &HashMap<(IpAddr, u16), Session>, reported: &mut BTree
     // leaf. The link rides inside the device document instead.
     let mut live_ids: BTreeSet<String> = BTreeSet::new();
     for (origin, count) in &live {
-        let sighting = sap_sighting(*origin, *count);
+        let sighting = sap_sighting(*origin, *count, macs.get(origin).map(String::as_str));
         apk_plugin_runner::presence::seen(&sighting, None);
         live_ids.insert(sighting.device_id());
     }
@@ -698,20 +735,56 @@ fn sync_origins(sessions: &HashMap<(IpAddr, u16), Session>, reported: &mut BTree
 
 /// One announcing node, as a presence sighting.
 ///
-/// IDENTITY IS THE ORIGIN ADDRESS, and it is the only stable thing SAP offers:
-/// the protocol carries no serial, no model and no name for the node — `o=` is
-/// an address and `s=` names the SESSION, not the box. The class is "Audio
-/// Interface", which `element.rs::KEYWORDS` reads as source+destination.
+/// IDENTITY IS THE MAC, NEVER THE IP (the root rule: identity = serial/MAC).
+/// SAP itself carries no serial, no MAC, no model and no name for the node —
+/// `o=` is an address and `s=` names the SESSION, not the box — so the MAC is
+/// read passively off the host's ARP table (`read_arp`) and goes in as the
+/// serial, which `device_id` prefers. Only when the kernel holds no complete
+/// entry for the origin (not yet resolved, or a routed origin beyond this
+/// segment) does the address stand in — a stated fallback, not the rule; the
+/// IP-keyed id is said gone and the MAC-keyed one seen the moment the MAC
+/// arrives. Nothing is transmitted to learn it: this agent never touches.
+/// The class is "Audio Interface", which `element.rs::KEYWORDS` reads as
+/// source+destination.
 ///
 /// `count` does not reach `deviceId` — identity comes from the address alone —
 /// and it rides in `notes`, which presence does not count as a change, so a
 /// session arriving or being reaped on a live origin is not a write.
-fn sap_sighting(origin: IpAddr, count: usize) -> Sighting {
-    Sighting::new("sap", &origin.to_string())
+fn sap_sighting(origin: IpAddr, count: usize, mac: Option<&str>) -> Sighting {
+    let sighting = Sighting::new("sap", &origin.to_string())
         .class("Audio Interface")
         .made_by("-", "SAP announcer")
         .notes(&format!("announcing {count} AES67 session(s)"))
-        .status(DeviceRecordStatus::Discovered)
+        .status(DeviceRecordStatus::Discovered);
+    match mac {
+        Some(mac) => sighting.serial(mac),
+        None => sighting,
+    }
+}
+
+/// The host's IPv4 neighbour table, `IP → MAC`. The container runs in the
+/// host's network namespace, so `/proc/net/arp` is the host's. Unreadable is
+/// empty: identity then falls back to the address, as `sap_sighting` says.
+fn read_arp() -> HashMap<IpAddr, String> {
+    std::fs::read_to_string("/proc/net/arp").map(|c| parse_arp(&c)).unwrap_or_default()
+}
+
+/// Parse `/proc/net/arp`. Complete entries only (flag `0x2`): an incomplete
+/// one is this host asking, not a neighbour answering.
+fn parse_arp(content: &str) -> HashMap<IpAddr, String> {
+    content
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let (ip, flags, mac) = (f.first()?, f.get(2)?, f.get(3)?);
+            let flags = u32::from_str_radix(flags.trim_start_matches("0x"), 16).ok()?;
+            if flags & 0x2 == 0 || *mac == "00:00:00:00:00:00" {
+                return None;
+            }
+            Some((ip.parse().ok()?, mac.to_uppercase()))
+        })
+        .collect()
 }
 
 /// This crate's own self test — what it can prove about itself with nothing

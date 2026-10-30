@@ -113,8 +113,10 @@ retained by the runner; `APK_PLUGIN_CONFIG=<file>` overrides it.
   own thread; the listener keeps receiving.
 - Failing to bind :9875, or a hard receive error, returns from
   `run_listen_agent`; the runner exits the process non-zero (70) and Docker
-  restarts the container. The listener does not call `apk_plugin_runner::tick()`,
-  so a loop that wedges without returning is not detected as a stall.
+  restarts the container. The listener calls `apk_plugin_runner::tick()` on
+  every turn of its loop (at least every 5 s, the receive timeout), so a loop
+  that wedges without returning is a stall exit (75) after
+  `APK_PLUGIN_STALL_SECS` (default 120).
 
 ## Philosophy
 
@@ -139,10 +141,13 @@ retained by the runner; `APK_PLUGIN_CONFIG=<file>` overrides it.
 - **One process, one restart domain.** The container is the restart unit; an
   agent that returns is an exit, and Docker restarts it
   (`DISCOVERY.Engine/SRC/RUNNER/src/lib.rs`).
-- **Identity is the origin address.** SAP carries no serial, MAC or model, so
-  the device id is the announcing IP (`sap_sighting`). This departs from the
-  ecosystem rule that identity is serial/MAC, never IP — because the protocol
-  offers nothing else.
+- **Identity is the MAC, never the IP.** SAP carries no serial, MAC or model,
+  so the origin's MAC is read passively from the host's ARP table
+  (`read_arp`, `/proc/net/arp`) and becomes the sighting's serial
+  (`sap_sighting`); the document carries it as `mac`. Only an origin the
+  kernel holds no complete entry for (not yet resolved, or routed from beyond
+  this segment) is keyed by its address until the MAC arrives — nothing is
+  transmitted to learn it.
 
 ## Plans
 
