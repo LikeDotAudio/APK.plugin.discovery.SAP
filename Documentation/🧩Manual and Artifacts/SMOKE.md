@@ -4,7 +4,7 @@ Is `PLUGIN.SAP` deployed? Written by `.apk.scripts/smoke.py` from the module's o
 
 ← [Wiki home](../README.md)
 
-**✅ PASS** — 2/2 checks, since 2026-10-30 12:50 EDT
+**✅ PASS** — 2/2 checks, since 2026-10-30 12:51 EDT
 
 | Check | Target | Result | Detail |
 |---|---|---|---|
@@ -13,4 +13,4 @@ Is `PLUGIN.SAP` deployed? Written by `.apk.scripts/smoke.py` from the module's o
 
 Re-run: `python3 .apk.scripts/smoke.py PODS/POD.THICK/PLUGINS/PLUGIN.SAP`
 
-<!-- smoke:sig 36ac8894867b since 2026-10-30 12:50 EDT -->
+<!-- smoke:sig f2b2351fb3d1 since 2026-10-30 12:51 EDT -->
