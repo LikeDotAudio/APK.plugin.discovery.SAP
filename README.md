@@ -1,16 +1,48 @@
 # APK:plugin:SAP
 
-SAP passive multicast listener, one container.
+SAP passive multicast listener, one container. It hears the SDP that Dante (in
+AES67 mode) and other AoIP gear pushes to the SAP groups on UDP 9875, and says
+one JSON document per announcing device on the bus. It never transmits.
 
 | | |
 |---|---|
-| **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: it runs a binary from the shared plugin image built by `APK:discovery` |
-| **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.plugin.discovery.SAP.git) — bin `apk-sap`; built by the shared plugin image |
-| **Profile** | `discovery` |
-| **Talks to** | the broker only |
-| **Publishing** | one JSON document per announcing device — **not kept**: QoS 0, retain clear, said on change + every 30s |
+| **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: the service `extends` `plugin-host` in `PODS/POD.THICK/DISCOVERY.Engine/Docker/plugin-base.yml` and runs the `apk-sap` binary from the shared plugin image that `DISCOVERY.Engine/Docker/Dockerfile` builds |
+| **Container** | `Plugin-SAP`, compose project `apk-audio`, profile `discovery`, host networking (multicast) |
+| **Source** | `SRC/` (this repository — https://github.com/LikeDotAudio/APK.plugin.discovery.SAP.git) — crate `apkaudio-sap`, bin `apk-sap` (`SRC/src/bin/apk-sap.rs`), a member of the `DISCOVERY.Engine/SRC` cargo workspace |
+| **Listens on** | UDP 9875, joined to `239.255.255.255`, `224.2.127.254` and `239.195.255.255` on every IPv4 interface (`SAP_GROUPS` in `SRC/src/lib.rs`) |
+| **Talks to** | the broker only (`MQTT_HOST` / `MQTT_PORT`) |
+| **Publishing** | one JSON document per announcing device — **not kept**: QoS 0, retain clear, said on change + every 30 s |
+| **GUI** | `SRC/gui/manifest.json` files the `sap` family under tab `3_SAP` in the `7_Device_Consoles` tree; the panel is `SRC/gui/sap/sap.json` |
 
 Was a thread in `workers/discovery.rs`. Moved into its own container by PLAN-3316.01.
+
+## Run, build, test
+
+```bash
+# Alone:
+COMPOSE_PROFILES=discovery docker compose -f 'PODS/POD.THICK/PLUGINS/PLUGIN.SAP/Docker/docker-compose.yml' up -d --build
+# Normally with the other plugins, by node role:
+COMPOSE_PROFILES=discovery,l2 docker compose -f 'PODS/POD.THICK/DISCOVERY.Engine/Docker/docker-compose.yml' up -d
+
+# Tests (from PODS/POD.THICK/DISCOVERY.Engine/SRC, the workspace root):
+cargo test -p apkaudio-sap
+```
+
+`apk-sap` is `apk_plugin_runner::main!(token = "sap", …, run = [run_listen_agent])`.
+The runner (`DISCOVERY.Engine/SRC/RUNNER`) owns the broker session, the retained
+config, the last will, telemetry, self test and presence; this crate owns only
+the listener.
+
+## What it puts on the bus
+
+| Topic | Kept? | Who writes it |
+|---|---|---|
+| `APK.audio/System/Protocols/sap/Device/{origin_ip}` | no — QoS 0, retain clear | `say_origins` in `SRC/src/lib.rs` |
+| `APK.audio/Discovery/sap/{deviceId}` — presence (lastOnline / lastOffline / lastDiscovered) | retained | `apk-plugin-runner::presence`, fed by `sync_origins` |
+| `APK.audio/System/Protocols/sap/config`, `/status`, `/incoming/api`, `/incoming/state` (last will), `/incoming/telemetry`, `/outgoing/selftest[_run]` | per the runner | `apk-plugin-runner` |
+
+`{origin_ip}` is the origin address with `.` turned into `_`
+(`apkaudio_contracts::topics::sanitize_segment`), e.g. `44_44_44_173`.
 
 ## The announcement vanishes after the fact
 
@@ -45,12 +77,12 @@ it, does not queue it and does not persist it. **Stopping is the retraction.**
 |---|---|
 | An announcement that changes nothing | writes nothing |
 | A session added, changed or deleted | re-says the device's document at once |
-| A fresh subscriber | has the device within the 30s restate |
+| A fresh subscriber | has the device within the 30 s restate (`RESTATE`) |
 | A device whose last session is gone | is not said again; nothing to clear |
 
 A session is in its device's document only while it has been heard in the last
-**60s** (`FRESH`), so a stopped stream is gone within a minute.
-`SESSION_TIMEOUT` (300s) governs **presence** only: how long a silent origin
+**60 s** (`FRESH`), so a stopped stream is gone within a minute.
+`SESSION_TIMEOUT` (300 s) governs **presence** only: how long a silent origin
 counts as present before `sync_origins` calls it gone.
 
 There is no retained `presence_topic` leaf under the device any more: the link
@@ -59,6 +91,62 @@ rides inside the document. Presence itself (`Discovery/sap/{origin}`) belongs to
 
 `lib.rs::nothing_this_agent_publishes_is_kept` enforces this at the source: one
 publish call in the crate, and it is `say`.
+
+## Config
+
+`SRC/config.ini` is compiled into the binary (`include_str!`) and published
+retained by the runner; `APK_PLUGIN_CONFIG=<file>` overrides it.
+
+| Key | Read by |
+|---|---|
+| `presence_protocols = sap`, `presence_inactive_after_s = 900` | `apk-plugin-runner::presence::settings_from_config` |
+| `enabled`, `multicast_address`, `port` | nothing at run time — display only. The groups and port are wire constants in `SRC/src/lib.rs` |
+
+## When something goes wrong
+
+- A packet that is not usable SAP — wrong version, encrypted (`E`), compressed
+  (`C`), or a payload that is not `application/sdp` audio — is refused by
+  `SRC/src/sap.rs` / `handle_datagram` and skipped; the loop carries on.
+- One interface refusing a multicast join is skipped (`bind_listener`); the
+  others still listen.
+- The broker going away is paced by `apkaudio_contracts::broker_backoff` on its
+  own thread; the listener keeps receiving.
+- Failing to bind :9875, or a hard receive error, returns from
+  `run_listen_agent`; the runner exits the process non-zero (70) and Docker
+  restarts the container. The listener does not call `apk_plugin_runner::tick()`,
+  so a loop that wedges without returning is not detected as a stall.
+
+## Philosophy
+
+- **Look, never touch.** Listen only — the agent never transmits a SAP packet,
+  because an announcement would insert a phantom source into every routing
+  matrix on the network (`SRC/src/lib.rs` module doc, "Scope"; `SRC/Cargo.toml`
+  "Passive multicast listen only").
+- **Stopping is the retraction.** A periodic statement is mirrored unkept, so
+  the bus cannot outlive the source (`say` publishes `QoS::AtMostOnce`,
+  retain `false`; guarded by the test `nothing_this_agent_publishes_is_kept`).
+  The one retained thing is presence, which is what says an origin has *gone*.
+- **Refusal over fabrication.** Encrypted or compressed payloads are refused,
+  not guessed at (`SRC/src/sap.rs`); a video session on 9875 is not claimed as
+  audio (test `video_sessions_on_9875_are_not_claimed`).
+- **Say on change, restate on a clock.** An unchanged announcement writes
+  nothing; every live document is restated every 30 s for late subscribers
+  (`say_origins`, `RESTATE`).
+- **Two observations are not a duplicate.** A stream seen over both SAP and
+  RAVENNA's mDNS appears under both agents; correlating them is the Device
+  Registry's job (`SRC/src/lib.rs` module doc). The SDP parser itself is shared
+  with `apkaudio-ravenna`, not copied (`SRC/Cargo.toml`).
+- **One process, one restart domain.** The container is the restart unit; an
+  agent that returns is an exit, and Docker restarts it
+  (`DISCOVERY.Engine/SRC/RUNNER/src/lib.rs`).
+- **Identity is the origin address.** SAP carries no serial, MAC or model, so
+  the device id is the announcing IP (`sap_sighting`). This departs from the
+  ecosystem rule that identity is serial/MAC, never IP — because the protocol
+  offers nothing else.
+
+## Plans
+
+Plans live only in `Documentation/🛣Roadmap/roadmap.htm` at the root of APK.audio.
 
 ---
 
