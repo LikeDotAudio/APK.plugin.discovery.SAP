@@ -15,4 +15,4 @@ rumqttc = "0.24"
 serde_json = "1"
 socket2 = "0.6"
 if-addrs = "0.15"
-apkaudio-ravenna = { git = "https://github.com/LikeDotAudio/APK.plugin.discovery.RAVENNA", rev = "2695d405016ad408488a155cc28299096f188ec6", default-features = false }
+apkaudio-ravenna = { git = "https://github.com/LikeDotAudio/APK.plugin.discovery.RAVENNA", tag = "ravenna-v0.2.0", default-features = false }
