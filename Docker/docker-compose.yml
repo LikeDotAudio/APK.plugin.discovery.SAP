@@ -28,6 +28,10 @@ services:
     # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
+      # HOW THE DISCOVERY ENGINE RAISES IT (ROAD-3437 step 3A): its launch table
+      # is these two labels, equal to config.ini [sap] raise/serves (check.sh raise-labels).
+      audio.apk.raise: "always-on"
+      audio.apk.serves: "sap"
       audio.apk.purpose: "SAP passive multicast listener"
       audio.apk.purpose.what: "apk-sap on host networking, listening to SAP announcements on multicast and publishing the SDP stream descriptions they carry."
       audio.apk.purpose.why: "SAP is how AES67 senders advertise a stream. Without it those streams exist on the wire and nowhere on the bus."
