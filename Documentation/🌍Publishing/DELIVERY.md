@@ -25,7 +25,7 @@ root.
 
 ## Not automated
 
-* CI is the SDK's reusable `plugin-ci.yml@sdk-v0.7` (the tag the crate pins) on every push; the monorepo CI builds nothing here, on purpose.
+* CI is the SDK's reusable `plugin-ci.yml@sdk-v0.9` (the tag the crate pins) on every push; the monorepo CI builds nothing here, on purpose.
 * No release artefact or version: the image is built locally on each node (`up -d --build`).
 * It takes the shared SAP / SDP readers from PLUGIN.RAVENNA by git `rev` (`default-features = false`); in the monorepo the engine `[patch]` builds them from that checkout.
 
@@ -46,3 +46,4 @@ with the reader to PLUGIN.RAVENNA, where they pass) and
 - **Kept by design: compose `extends` plugin-base.yml and the engine `[patch]` / `members/` link** (finding 7) — the house plugin pattern; reason in PRINCIPLES.md.
 - **Shared readers by published tag; standalone build verified** — `apkaudio-ravenna` repinned from `rev = "2695d40…"` to `tag = "ravenna-v0.2.0"` (published by the coordinator); `git archive HEAD | tar -x` + `cargo test` outside the monorepo passes against the GitHub tags, and the workspace `cargo test -p` still passes.
 - **SDK repinned to `sdk-v0.7`** (4f9add2) — `SRC/Cargo.toml` takes the runner and contracts, and `.github/workflows/ci.yml` calls `plugin-ci.yml`, at the same tag; it ships `docker/plugin-volumes.yml`, so plugin CI's standalone compose check resolves. Verified 2026-10-31: `git archive HEAD` alone, `cargo test` against GitHub — 13 pass; plugin-ci's compose step reproduced (`plugin-base.yml` + `plugin-volumes.yml` from `sdk-v0.7`, `docker compose config -q`) passes.
+- **SDK `sdk-v0.9`** (PLAN-3432.01) — `SRC/Cargo.toml` takes the SDK at `tag = "sdk-v0.9"`; `.github/workflows/ci.yml` calls `plugin-ci.yml@sdk-v0.9`. Verified 2026-10-31: the tree alone (`git archive`, no `.cargo` patch) against GitHub, `cargo test --workspace --locked` in `SRC` — 13 pass; one `apkaudio-contracts` in the lock.
