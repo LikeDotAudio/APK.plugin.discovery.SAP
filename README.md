@@ -39,12 +39,16 @@ the listener.
 
 | Topic | Kept? | Who writes it |
 |---|---|---|
-| `APK.audio/System/Protocols/sap/Device/{origin_ip}` | no — QoS 0, retain clear | `say_origins` in `SRC/src/lib.rs` |
+| `APK.audio/System/Protocols/sap/Device/{deviceSeg}` | no — QoS 0, retain clear | `say_origins` in `SRC/src/lib.rs` |
 | `APK.audio/Discovery/sap/{deviceId}` — presence (lastOnline / lastOffline / lastDiscovered) | retained | `apk-plugin-runner::presence`, fed by `sync_origins` |
 | `APK.audio/System/Protocols/sap/config`, `/status`, `/incoming/api`, `/incoming/state` (last will), `/incoming/telemetry`, `/outgoing/selftest[_run]` | per the runner | `apk-plugin-runner` |
 
-`{origin_ip}` is the origin address with `.` turned into `_`
-(`apkaudio_contracts::topics::sanitize_segment`), e.g. `44_44_44_173`.
+`{deviceSeg}` is the origin's contract identity (`sap_sighting(..).device_id()`:
+the MAC from the host's ARP table when the kernel has one, the address only as
+the stated fallback) made topic-safe by `apkaudio_contracts::topics::sanitize_segment`,
+e.g. `sap_00_1D_C1_50_01_3B`, and built by `topics::protocols("sap", ["Device", …])`.
+Never the bare IP: a new DHCP lease is the same topic. The IP is the document's
+`origin` field.
 
 ## The announcement vanishes after the fact
 
@@ -57,9 +61,9 @@ and left the bus asserting a stream that had been switched off.
 So each announcing device is **one topic holding one JSON document**:
 
 ```
-APK.audio/System/Protocols/sap/Device/{origin_ip}
+APK.audio/System/Protocols/sap/Device/{deviceSeg}
 { origin, announced_via, session_count, status, last_online, online_since,
-  presence_topic,
+  device_id, presence_topic,
   sessions: { "<session name>": { session, origin, udp_source, msg_id,
       payload_type, format, codec, sample_rate, channels, destination,
       rtp_port, ptime_ms, clock_domain, refclk, direction,

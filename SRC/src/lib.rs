@@ -69,7 +69,7 @@ use std::time::{Duration, Instant};
 use apkaudio_contracts::device_publish::Sighting;
 use apkaudio_contracts::device_record::DeviceRecordStatus;
 use apkaudio_contracts::presence;
-use apkaudio_contracts::topics::sanitize_segment;
+use apkaudio_contracts::topics::{self, sanitize_segment};
 
 /// Well-known SAP groups, all on port 9875.
 ///
@@ -117,7 +117,6 @@ const FRESH: Duration = Duration::from_secs(60);
 
 /// One announced session, as last heard.
 struct Session {
-    host_seg: String,
     /// `s=`, or `session-{msg_id}` when the announcer left it blank.
     name: String,
     last_seen: Instant,
@@ -276,10 +275,18 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     }
 }
 
-/// The one topic an origin is said on. No leaf below it: the payload is the
-/// device.
-fn device_topic(host_seg: &str) -> String {
-    format!("APK.audio/System/Protocols/sap/Device/{host_seg}")
+/// The one topic an origin is said on, `…/sap/Device/{deviceId}`. No leaf
+/// below it: the payload is the device.
+///
+/// KEYED BY IDENTITY, NEVER BY IP (RP-12): the segment is the contract's
+/// `device_id` for the origin's sighting — the MAC from the ARP table when the
+/// kernel has one, the address only as the stated fallback `sap_sighting`
+/// documents — made topic-safe. The IP rides in the document's `origin` field.
+/// Built by the contract's `protocols` builder, not spelled here (RP-07);
+/// `sanitize_segment` output is always a segment, so the refusal is unreachable.
+fn device_topic(device_id: &str) -> String {
+    topics::protocols("sap", &["Device", &sanitize_segment(device_id)])
+        .expect("a sanitized device id is always a topic segment")
 }
 
 /// Say each origin's document if it changed — or every one when `restate`.
@@ -301,9 +308,11 @@ fn say_origins(
 
     for (origin, mut live) in by_origin {
         live.sort_by(|a, b| a.name.cmp(&b.name));
-        let document = origin_document(origin, macs.get(&origin).map(String::as_str), &live).to_string();
+        let mac = macs.get(&origin).map(String::as_str);
+        let document = origin_document(origin, mac, &live).to_string();
         if restate || said.get(&origin) != Some(&document) {
-            say(mqtt_client, device_topic(&live[0].host_seg), document.clone());
+            let id = sap_sighting(origin, live.len(), mac).device_id();
+            say(mqtt_client, device_topic(&id), document.clone());
             said.insert(origin, document);
         }
     }
@@ -334,6 +343,7 @@ fn origin_document(origin: IpAddr, mac: Option<&str>, live: &[&Session]) -> serd
         // `-1` while the origin is announcing — see `apkaudio_contracts::presence`.
         "last_online": presence::ONLINE_NOW,
         "online_since": online_since,
+        "device_id": sap_sighting(origin, live.len(), mac).device_id(),
         "presence_topic": sap_sighting(origin, live.len(), mac).topic().ok(),
         "sessions": sessions,
     })
@@ -421,8 +431,6 @@ fn handle_datagram(
         stream.session.clone()
     };
 
-    let host_seg = sanitize_segment(&packet.origin.to_string());
-
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -472,7 +480,7 @@ fn handle_datagram(
 
     sessions.insert(
         key,
-        Session { host_seg, name: session_name, last_seen: Instant::now(), online_since, detail },
+        Session { name: session_name, last_seen: Instant::now(), online_since, detail },
     );
 }
 
@@ -609,7 +617,20 @@ a=mediaclk:direct=0\r\n";
     /// One topic per announcing device, sessions inside it.
     #[test]
     fn a_device_is_one_topic_holding_its_sessions() {
-        assert_eq!(device_topic("44_44_44_173"), "APK.audio/System/Protocols/sap/Device/44_44_44_173");
+        // Keyed by the contract identity, not the IP: the MAC once ARP has it.
+        let origin: IpAddr = "44.44.44.173".parse().unwrap();
+        let by_mac = sap_sighting(origin, 1, Some("00:1D:C1:50:01:3B")).device_id();
+        assert_eq!(device_topic(&by_mac), "APK.audio/System/Protocols/sap/Device/sap_00_1D_C1_50_01_3B");
+        assert_eq!(
+            device_topic(&by_mac),
+            topics::protocols("sap", &["Device", &sanitize_segment(&by_mac)]).unwrap()
+        );
+        // A new DHCP lease is the same topic.
+        let moved = sap_sighting("44.44.44.200".parse().unwrap(), 2, Some("00:1D:C1:50:01:3B")).device_id();
+        assert_eq!(device_topic(&moved), device_topic(&by_mac));
+        // The bare origin IP is never the key on its own.
+        let fallback = sap_sighting(origin, 1, None).device_id();
+        assert_ne!(device_topic(&fallback), "APK.audio/System/Protocols/sap/Device/44_44_44_173");
 
         let mut sessions = HashMap::new();
         for (msg_id, _) in [(7u16, ()), (8, ())] {
@@ -618,9 +639,9 @@ a=mediaclk:direct=0\r\n";
             datagram[3] = msg_id as u8;
             handle_datagram(&datagram, from, &mut sessions);
         }
-        let origin: IpAddr = "44.44.44.173".parse().unwrap();
         let live: Vec<&Session> = sessions.values().collect();
         let doc = origin_document(origin, None, &live);
+        assert_eq!(doc["origin"], "44.44.44.173", "the IP is a field, not the key");
         assert_eq!(doc["session_count"], 2);
         let names: Vec<&String> = doc["sessions"].as_object().unwrap().keys().collect();
         assert_eq!(names.len(), 2, "same-named sessions must not overwrite each other");

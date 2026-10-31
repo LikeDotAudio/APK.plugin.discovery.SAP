@@ -19,7 +19,7 @@ read-only root, broker variables, log and OUI-cache volumes, the runner's health
 `DISCOVERY.Engine/Docker/docker-compose.yml` `include:`s this file into the compose project
 `apk-audio`, so it starts with the other plugins on a node whose role list names `discovery`.
 
-It lands on the node's broker, under `APK.audio/System/Protocols/sap/Device/{origin}` (one unretained JSON document per announcing origin, restated every 30 s) and `APK.audio/Discovery/sap/…` (presence, retained). There is no live URL. The repository
+It lands on the node's broker, under `APK.audio/System/Protocols/sap/Device/{deviceId}` (one unretained JSON document per announcing origin, keyed by its MAC-first identity, restated every 30 s) and `APK.audio/Discovery/sap/…` (presence, retained). There is no live URL. The repository
 (https://github.com/LikeDotAudio/APK.plugin.discovery.SAP.git) is pushed with every other submodule by `.apk.scripts/deploy_all.py` at the APK.audio
 root.
 
