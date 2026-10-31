@@ -25,6 +25,22 @@ root.
 
 ## Not automated
 
-* No CI builds or tests it; the tests run by hand in the workspace.
+* CI is the SDK's reusable `plugin-ci.yml@sdk-v0.5` on every push; the monorepo CI builds nothing here, on purpose.
 * No release artefact or version: the image is built locally on each node (`up -d --build`).
-* It depends on `PLUGIN.RAVENNA/SRC` by path for the SDP parser; the two are built together only in the plugin workspace and image.
+* It takes the shared SAP / SDP readers from PLUGIN.RAVENNA by git `rev` (`default-features = false`); in the monorepo the engine `[patch]` builds them from that checkout.
+
+## Delivered from the 2026-10-30 audit
+
+PLUGIN.SAP is one plugin (`Plugin-SAP`) in the shared plugin image. Verified with
+`cargo test -p apkaudio-sap` in the DISCOVERY.Engine workspace (13 passed; the 7 header tests moved
+with the reader to PLUGIN.RAVENNA, where they pass) and
+`COMPOSE_PROFILES=discovery docker compose -f Docker/docker-compose.yml config -q`.
+
+- **Device topic and panel keyed by the deviceId, not the origin IP** (#1, finding 4) — `device_topic` builds `…/sap/Device/{sanitize(deviceId)}`, the MAC from ARP first and the address only as the stated fallback, and the IP-keyed id is said gone when the MAC arrives (`sync_origins`); commit 738636c. The panel key is the runner's `sap-<that segment>`, so it follows too; README, `bin/apk-sap.rs` and PRINCIPLES no longer say `sap-<origin>`.
+- **Dead GUI key removed** (#2, finding 5) — `"tab": "3_SAP"` deleted from `SRC/gui/manifest.json`; console-tree placement is flat. README says so.
+- **One MQTT session constructor** (#3, finding 6) — the hand-built `rumqttc` block is `apk_plugin_runner::session::Session::new("sap", "listen")…spawn_drained()`; the local `say` is `apk_plugin_runner::unkept::say`; `nothing_this_agent_publishes_is_kept` now forbids any direct publish.
+- **CI pinned** (#4) — `.github/workflows/ci.yml` → `plugin-ci.yml@sdk-v0.5`. Standalone CI needs the next SDK tag (owner).
+- **Shared SAP reader** (the AES67 / RAVENNA duplication item) — `src/sap.rs` deleted; `pub use apkaudio_ravenna::sap` (PLUGIN.SAP's own reader, moved there and extended with `encode` / `msg_id_hash` for AES67). `SAP_PORT` and two of `SAP_GROUPS` are the shared constants. New tests `the_pinned_sdp_reader_still_reads_the_corpus` and `an_announcement_from_the_shared_writer_is_read_here`. `apkaudio-ravenna` re-pinned to the commit carrying the readers, `default-features = false`.
+- **Shared plugin volumes** — the copied volume block is `include: ../../../DISCOVERY.Engine/Docker/plugin-volumes.yml`.
+- **No deprecation path needed for the old per-session topics** — they were never retained (QoS 0, not kept), so they left the bus when the build that said them stopped; nothing remains to retire.
+- **Kept by design: compose `extends` plugin-base.yml and the engine `[patch]` / `members/` link** (finding 7) — the house plugin pattern; reason in PRINCIPLES.md.

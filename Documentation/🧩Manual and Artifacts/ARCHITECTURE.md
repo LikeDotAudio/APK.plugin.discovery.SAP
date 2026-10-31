@@ -23,7 +23,7 @@ every `a=` attribute and the SDP verbatim).
 | File | What |
 |---|---|
 | [`SRC/src/bin/apk-sap.rs`](../../SRC/src/bin/apk-sap.rs) | `apk_plugin_runner::main!(token = "sap", run = [run_listen_agent])` |
-| [`SRC/src/sap.rs`](../../SRC/src/sap.rs) | the RFC 2974 header: flags, origin, msg id hash, auth data, payload type |
+| `apkaudio_ravenna::sap` (PLUGIN.RAVENNA `SRC/src/sap.rs`, by git `rev`, `default-features = false`) | the RFC 2974 header: flags, origin, msg id hash, auth data, payload type — the one reader PLUGIN.AES67 shares |
 | [`SRC/src/lib.rs`](../../SRC/src/lib.rs) | `bind_listener`, `run_listen_agent`, `handle_datagram`, `reap_expired`, `say_origins`, `sync_origins`, `sap_sighting`, `read_arp` |
 | [`SRC/src/self_test.rs`](../../SRC/src/self_test.rs) | the self test the runner serves |
 | [`SRC/config.ini`](../../SRC/config.ini) | `[sap]`: `enabled`, display-only group and port, and the presence pair (`presence_inactive_after_s = 900`) |

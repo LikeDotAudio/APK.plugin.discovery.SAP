@@ -60,8 +60,12 @@
 //! network, which is not something a discovery tool gets to do as a side effect
 //! of looking. Nothing here subscribes to RTP either.
 
-pub mod sap;
-
+// The SAP header and the SDP inside it are read by the shared AoIP readers in
+// apkaudio-ravenna (`default-features = false`: the readers only) — the same
+// code PLUGIN.AES67 announces and browses with, so a fix reaches both.
+pub use apkaudio_ravenna::sap;
+use apk_plugin_runner::session::Session as BusSession;
+use apk_plugin_runner::unkept::say;
 use apkaudio_ravenna::sdp;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -79,12 +83,12 @@ use apkaudio_contracts::topics::{self, sanitize_segment};
 /// organisation-local range. Listening to only one silently misses devices,
 /// while a group nobody announces on costs a single unused membership.
 const SAP_GROUPS: [Ipv4Addr; 3] = [
-    Ipv4Addr::new(239, 255, 255, 255),
-    Ipv4Addr::new(224, 2, 127, 254),
+    sap::AES67_GROUP,
+    sap::GLOBAL_GROUP,
     Ipv4Addr::new(239, 195, 255, 255),
 ];
 
-const SAP_PORT: u16 = 9875;
+const SAP_PORT: u16 = sap::PORT;
 
 /// How long a session survives without being re-announced.
 ///
@@ -196,20 +200,9 @@ fn bind_listener() -> std::io::Result<UdpSocket> {
 /// keeping none of them, and forgets a session that is deleted or goes quiet
 /// past [`SESSION_TIMEOUT`].
 pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
-    let mut opts = rumqttc::MqttOptions::new("apkaudio-sap", mqtt_host, mqtt_port);
-    opts.set_keep_alive(Duration::from_secs(30));
-    if let Some((username, password)) = apkaudio_contracts::broker_auth::credentials() {
-        opts.set_credentials(username, password);
-    }
-    let (mqtt_client, mut connection) = rumqttc::Client::new(opts, 32);
-    std::thread::spawn(move || {
-        apkaudio_contracts::broker_backoff::drain(
-            "sap",
-            connection.iter(),
-            |e| matches!(e, rumqttc::ConnectionError::ConnectionRefused(_)),
-            |_| {},
-        );
-    });
+    // One session constructor for every plugin (credentials, unique client
+    // id, broker backoff on the drain thread): apk_plugin_runner::session.
+    let mqtt_client = BusSession::new("sap", "listen").to(mqtt_host, mqtt_port).capacity(32).spawn_drained();
 
     let socket = match bind_listener() {
         Ok(s) => s,
@@ -507,23 +500,14 @@ fn reap_expired(sessions: &mut HashMap<(IpAddr, u16), Session>) {
     }
 }
 
-/// Every publish this agent makes: at most once, never retained, never stored.
-///
-/// One helper rather than the flag pair repeated at each call site, so "unkept"
-/// is a property of the agent that a later edit cannot half-apply by forgetting
-/// an argument.
-fn say(mqtt_client: &rumqttc::Client, topic: impl Into<String>, payload: impl Into<Vec<u8>>) {
-    let _ = mqtt_client.publish(topic.into(), rumqttc::QoS::AtMostOnce, false, payload.into());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// The unkept policy, enforced rather than merely documented.
     ///
-    /// Every publish in this agent goes through `say`, which is the single
-    /// place the QoS and retain flags are chosen. Every OTHER agent in this
+    /// Every publish in this agent goes through `apk_plugin_runner::unkept::say`,
+    /// the single place the QoS and retain flags are chosen (QoS 0, not retained). Every OTHER agent in this
     /// tree publishes retained at QoS 1, so reaching for the client directly
     /// is the natural thing for a later edit to do — and one such call would
     /// put a SAP announcement back into the broker's store, where it keeps answering
@@ -539,12 +523,10 @@ mod tests {
         let call = format!(".{}(", "publish");
         assert_eq!(
             source.matches(&call).count(),
-            1,
-            "every publish must go through say(); found a direct client call"
+            0,
+            "every publish must go through apk_plugin_runner::unkept::say; found a direct client call"
         );
-
-        let unkept = format!("QoS::At{}Once, false", "Most");
-        assert!(source.contains(&unkept), "say() must publish QoS 0, not retained");
+        assert!(source.contains(&format!("unkept::{}", "say")), "say is the runner's unkept QoS 0 / not-retained publish");
 
         for kept in [format!("At{}Once", "Least"), format!("Exactly{}", "Once")] {
             assert!(
@@ -552,6 +534,29 @@ mod tests {
                 "{kept} would queue this agent's messages for absent subscribers"
             );
         }
+    }
+
+    /// The shared SDP corpus, run here against the rev this crate pins: an
+    /// announcement the readers would read differently fails in SAP's own CI,
+    /// not on the bench.
+    #[test]
+    fn the_pinned_sdp_reader_still_reads_the_corpus() {
+        for case in sdp::corpus() {
+            let s = sdp::parse(case.sdp);
+            assert_eq!((s.format_summary().as_str(), s.session.as_str()), (case.summary, case.session), "{}", case.name);
+            assert_eq!(s.destination, case.destination, "{}", case.name);
+        }
+    }
+
+    /// What PLUGIN.AES67 announces with the shared writer, this listener reads.
+    #[test]
+    fn an_announcement_from_the_shared_writer_is_read_here() {
+        let sdp_text = sdp::corpus().into_iter().find(|c| c.name == "dante-aes67.sdp").unwrap().sdp;
+        let origin = Ipv4Addr::new(10, 0, 0, 5);
+        let packet = sap::parse(&sap::encode(false, sap::msg_id_hash(sdp_text), origin, sdp_text)).unwrap();
+        assert!(packet.is_sdp() && !packet.is_delete);
+        assert_eq!(packet.origin, IpAddr::V4(origin));
+        assert_eq!(sdp::parse(&packet.payload).format_summary(), "L24 48000Hz 8ch");
     }
 
     #[test]

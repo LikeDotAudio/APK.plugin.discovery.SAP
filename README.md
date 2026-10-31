@@ -14,7 +14,7 @@ one JSON document per announcing device on the bus. It never transmits.
 | **Listens on** | UDP 9875, joined to `239.255.255.255`, `224.2.127.254` and `239.195.255.255` on every IPv4 interface (`SAP_GROUPS` in `SRC/src/lib.rs`) |
 | **Talks to** | the broker only (`MQTT_HOST` / `MQTT_PORT`) |
 | **Publishing** | one JSON document per announcing device — **not kept**: QoS 0, retain clear, said on change + every 30 s |
-| **GUI** | `SRC/gui/manifest.json` files the `sap` family under tab `3_SAP` in the `7_Device_Consoles` tree; the panel is `SRC/gui/sap/sap.json`. `apk-sap.rs` names `panels = [sap]`: each announcing origin's document (`device_depth: 1`, `device_document: true`) is shown whole in its own panel, retained at `APK.audio/System/Gui/Panels/sap-<origin>`, emptied when the document's `last_online` reads offline or after `panels_expire_after_s` (120 s) of silence |
+| **GUI** | `SRC/gui/manifest.json` files the `sap` family in the `7_Device_Consoles` tree (placement there is flat: no family tab is read, so none is declared); the panel is `SRC/gui/sap/sap.json`. `apk-sap.rs` names `panels = [sap]`: each announcing origin's document (`device_depth: 1`, `device_document: true`) is shown whole in its own panel, retained at `APK.audio/System/Gui/Panels/sap-<deviceId segment>` (the MAC from ARP; the address only as the stated fallback — the key its Device topic uses), emptied when the document's `last_online` reads offline or after `panels_expire_after_s` (120 s) of silence |
 
 Was a thread in `workers/discovery.rs`. Moved into its own container by PLAN-3316.01.
 
@@ -112,7 +112,7 @@ retained by the runner; `APK_PLUGIN_CONFIG=<file>` overrides it.
 
 - A packet that is not usable SAP — wrong version, encrypted (`E`), compressed
   (`C`), or a payload that is not `application/sdp` audio — is refused by
-  `SRC/src/sap.rs` / `handle_datagram` and skipped; the loop carries on.
+  `apkaudio_ravenna::sap` (the shared reader) / `handle_datagram` and skipped; the loop carries on.
 - One interface refusing a multicast join is skipped (`bind_listener`); the
   others still listen.
 - The broker going away is paced by `apkaudio_contracts::broker_backoff` on its
@@ -135,7 +135,7 @@ retained by the runner; `APK_PLUGIN_CONFIG=<file>` overrides it.
   retain `false`; guarded by the test `nothing_this_agent_publishes_is_kept`).
   The one retained thing is presence, which is what says an origin has *gone*.
 - **Refusal over fabrication.** Encrypted or compressed payloads are refused,
-  not guessed at (`SRC/src/sap.rs`); a video session on 9875 is not claimed as
+  not guessed at (`apkaudio_ravenna::sap`, the shared reader); a video session on 9875 is not claimed as
   audio (test `video_sessions_on_9875_are_not_claimed`).
 - **Say on change, restate on a clock.** An unchanged announcement writes
   nothing; every live document is restated every 30 s for late subscribers

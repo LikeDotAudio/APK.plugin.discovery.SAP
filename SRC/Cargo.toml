@@ -3,9 +3,10 @@ name = "apkaudio-sap"
 version = "0.1.0"
 edition = "2024"
 # Passive multicast listen only — no announcement transmit, no RTP.
-# The SDP parser is shared with apkaudio-ravenna rather than duplicated: the two
-# protocols disagree about how an SDP record is *delivered* (mDNS + RTSP pull
-# vs. SAP push), not about what one says.
+# The SAP header reader and the SDP parser are the shared AoIP readers in
+# apkaudio-ravenna, not copies: the protocols disagree about how an SDP record is
+# *delivered* (mDNS + RTSP pull vs. SAP push), not about what one says.
+# `default-features = false` takes the readers only — no mDNS, no agent.
 [dependencies]
 # The container entry point in src/bin/apk-sap.rs (PLAN-3316.01).
 apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.5" }
@@ -14,4 +15,4 @@ rumqttc = "0.24"
 serde_json = "1"
 socket2 = "0.6"
 if-addrs = "0.15"
-apkaudio-ravenna = { git = "https://github.com/LikeDotAudio/APK.plugin.discovery.RAVENNA", rev = "55ff760df3027f4ddf0000735da9e1404d9f541a" }
+apkaudio-ravenna = { git = "https://github.com/LikeDotAudio/APK.plugin.discovery.RAVENNA", rev = "2695d405016ad408488a155cc28299096f188ec6", default-features = false }

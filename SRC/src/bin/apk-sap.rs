@@ -4,7 +4,9 @@
 
 //!
 //! `panels = [sap]`: every announcing origin presents its own panel, retained
-//! at `APK.audio/System/Gui/Panels/sap-<origin>`. The device is its one JSON
+//! at `APK.audio/System/Gui/Panels/sap-<deviceId segment>` — the same identity
+//! its Device topic is keyed by (the MAC from ARP; the address only as the
+//! stated fallback), so a DHCP lease change does not move it. The device is its one JSON
 //! document (`device_document: true` in gui/manifest.json), shown whole.
 
 apk_plugin_runner::main!(token = "sap", lib = apkaudio_sap, run = [run_listen_agent], panels = [sap]);
