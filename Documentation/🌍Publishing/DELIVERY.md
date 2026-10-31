@@ -44,3 +44,4 @@ with the reader to PLUGIN.RAVENNA, where they pass) and
 - **Shared plugin volumes** — the copied volume block is `include: ../../../DISCOVERY.Engine/Docker/plugin-volumes.yml`.
 - **No deprecation path needed for the old per-session topics** — they were never retained (QoS 0, not kept), so they left the bus when the build that said them stopped; nothing remains to retire.
 - **Kept by design: compose `extends` plugin-base.yml and the engine `[patch]` / `members/` link** (finding 7) — the house plugin pattern; reason in PRINCIPLES.md.
+- **Shared readers by published tag; standalone build verified** — `apkaudio-ravenna` repinned from `rev = "2695d40…"` to `tag = "ravenna-v0.2.0"` (published by the coordinator); `git archive HEAD | tar -x` + `cargo test` outside the monorepo passes against the GitHub tags, and the workspace `cargo test -p` still passes.

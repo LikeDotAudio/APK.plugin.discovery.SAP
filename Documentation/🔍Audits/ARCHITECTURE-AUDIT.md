@@ -23,7 +23,7 @@ Passive SAP (RFC 2974) listener: hears the SDP that Dante-in-AES67-mode and othe
 | Boundary Integrity | 3 | SAP header and SDP via the shared `apkaudio_ravenna::{sap, sdp}`; `origin_document()` builds a purpose-made payload; Device topic and panel keyed by the MAC-first `deviceId`. |
 | Duplication Control | 3 | No local SAP/SDP parser; session from `apk_plugin_runner::session`, publish from `unkept::say`. |
 | Testing & Contracts | 3 | Payload-shape, bench fixture, MAC identity, unkept-policy source test, the shared SDP corpus re-run against the pinned rev, a writer→reader round trip; CI via `plugin-ci.yml@sdk-v0.5`. |
-| Change management | 2 | SDK and CI pinned to `sdk-v0.5`; standalone builds wait on the owner pushing PLUGIN.RAVENNA and the next SDK tag. |
+| Change management | 3 | SDK and CI pinned to `sdk-v0.6`; the shared readers pinned by tag `ravenna-v0.2.0`; a standalone `git archive HEAD` build passes its tests. |
 Score key: 3 meets the standard · 2 minor gaps · 1 significant gaps · 0 absent / violated.
 
 ## Findings
@@ -31,6 +31,5 @@ Score key: 3 meets the standard · 2 minor gaps · 1 significant gaps · 0 absen
 2. **Good — a contract enforced in source.** `nothing_this_agent_publishes_is_kept` refuses any direct `.publish(` and requires `unkept::say`, so a later edit cannot quietly make SAP sightings retained.
 3. **Good — no copy of SAP or SDP parsing.** `apkaudio_ravenna::{sap, sdp}` — the readers PLUGIN.AES67 and PLUGIN.DANTE use too.
 4. **Good — config is honest.** `SRC/config.ini` carries only keys something reads and explains why groups/port are wire constants (now the shared reader's `sap::PORT`, `AES67_GROUP`, `GLOBAL_GROUP`).
-5. **Needs owner — standalone build.** The re-pinned `apkaudio-ravenna` rev and the runner's `session`/`unkept` reach a standalone build (and `plugin-ci`) only once PLUGIN.RAVENNA is pushed and the next SDK tag is published; in the monorepo the engine `[patch]` builds them today.
 
 Delivered items are recorded in [🌍Publishing/DELIVERY.md](../%F0%9F%8C%8DPublishing/DELIVERY.md#delivered-from-the-2026-10-30-audit).
