@@ -1,0 +1,27 @@
+# Part of the APK.audio project — http://APK.audio — made by Anthony Kuzub
+# MIT Licence. Free, for everyone, for ever. Full text in LICENSE at the root.
+#
+# WHAT THIS AGENT IS, compiled into apk-sap by `manifest = "agent.toml"` in
+# src/bin/apk-sap.rs (apkaudio_contracts::embedded_manifest!, ROAD-3472). Not
+# read at run time: the image carries the binary, not this file.
+
+[agent]
+name = "sap"
+kind = "protocol"
+title = "SAP / SDP announcement listener"
+status = "discovery-only"
+summary = "Joins the three well-known SAP groups on UDP 9875 and publishes the SDP stream descriptions announcing origins carry. Listen only."
+
+[telemetry]
+# GET /status and GET /telemetry on 127.0.0.1:8190 (host networking, so this
+# is the node's loopback and NODE.BareMetal's supervisor reads it). `running`
+# until the first SAP datagram arrives, `serving` after. APK_TELEMETRY_PORT
+# moves it; 0 turns it off.
+port = 8190
+
+[config]
+# Every key of config.ini's [sap] that code reads — all four by
+# apk-plugin-runner (raise: module_raise; presence_*: presence::settings_from_config;
+# panels_expire_after_s: panels). A key added there and not here is counted in
+# `unread_config_keys`.
+reads = ["raise", "presence_protocols", "presence_inactive_after_s", "panels_expire_after_s"]

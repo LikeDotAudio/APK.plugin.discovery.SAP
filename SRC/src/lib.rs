@@ -208,6 +208,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("🛑 [SAP] cannot listen on :{SAP_PORT}: {e}");
+            apk_plugin_runner::loopback::fatal(format!("cannot listen on UDP {SAP_PORT}: {e}"));
             return;
         }
     };
@@ -245,6 +246,11 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
         }
         match socket.recv_from(&mut buf) {
             Ok((len, from)) => {
+                // TRAFFIC, counted for the loopback telemetry (ROAD-3472): the
+                // one fact that moves this agent from `running` to `serving`.
+                // Every datagram on the SAP port counts, parseable or not —
+                // something announced on the wire this agent is listening to.
+                apk_plugin_runner::loopback::packet_received();
                 handle_datagram(&buf[..len], from, &mut sessions);
                 sync_origins(&sessions, &macs, &mut reported);
             }
@@ -255,6 +261,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
                 ) => {}
             Err(e) => {
                 eprintln!("🛑 [SAP] receive failed: {e}");
+                apk_plugin_runner::loopback::fatal(format!("receive failed: {e}"));
                 return;
             }
         }
@@ -502,6 +509,18 @@ fn reap_expired(sessions: &mut HashMap<(IpAddr, u16), Session>) {
 
 #[cfg(test)]
 mod tests {
+    /// The manifest the binary compiles in parses, declares the loopback port
+    /// and lists every key of config.ini's [sap] as read (ROAD-3472).
+    #[test]
+    fn the_compiled_in_manifest_parses_and_reads_every_config_key() {
+        let manifest = apkaudio_contracts::embedded_manifest!().expect("agent.toml parses");
+        assert_eq!(manifest.name, "sap");
+        assert_eq!(manifest.telemetry_port, 8190);
+        let config = apk_plugin_runner::ini_to_json(include_str!("../config.ini"));
+        let keys: Vec<&str> = config["sap"].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(manifest.unread_config_keys(keys), Some(0), "a [sap] key nothing reads");
+    }
+
     use super::*;
 
     /// The unkept policy, enforced rather than merely documented.
