@@ -9,8 +9,8 @@ edition = "2024"
 # `default-features = false` takes the readers only — no mDNS, no agent.
 [dependencies]
 # The container entry point in src/bin/apk-sap.rs (PLAN-3316.01).
-apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.9" }
-apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.9" }
+apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.0" }
+apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.0" }
 rumqttc = "0.24"
 serde_json = "1"
 socket2 = "0.6"
