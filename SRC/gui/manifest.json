@@ -7,6 +7,13 @@
   "sap": {
     "tree": "7_Device_Consoles",
     "device_depth": 1,
-    "device_document": true
+    "device_document": true,
+    "bim": {
+      "part": "protocol/sap",
+      "models": {
+        "ravennastreamsource": "ward-beck-systems/ravenna-stream-source",
+        "sapstreamsource": "ward-beck-systems/sap-stream-source"
+      }
+    }
   }
 }
