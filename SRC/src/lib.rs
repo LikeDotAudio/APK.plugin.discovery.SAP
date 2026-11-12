@@ -184,7 +184,7 @@ fn bind_listener() -> std::io::Result<UdpSocket> {
     }
 
     if joined == 0 {
-        eprintln!("⚠️  [SAP] bound :{SAP_PORT} but joined no multicast groups — check interfaces");
+        apk_plugin_runner::elog!(warn, "⚠️  [SAP] bound :{SAP_PORT} but joined no multicast groups — check interfaces");
     } else {
         println!(
             "🔎 [SAP] listening on :{SAP_PORT} — {joined} group memberships across {} interface(s)",
@@ -207,7 +207,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
     let socket = match bind_listener() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("🛑 [SAP] cannot listen on :{SAP_PORT}: {e}");
+            apk_plugin_runner::elog!(error, "🛑 [SAP] cannot listen on :{SAP_PORT}: {e}");
             apk_plugin_runner::loopback::fatal(format!("cannot listen on UDP {SAP_PORT}: {e}"));
             return;
         }
@@ -260,7 +260,7 @@ pub fn run_listen_agent(mqtt_host: &str, mqtt_port: u16) {
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) => {}
             Err(e) => {
-                eprintln!("🛑 [SAP] receive failed: {e}");
+                apk_plugin_runner::elog!(error, "🛑 [SAP] receive failed: {e}");
                 apk_plugin_runner::loopback::fatal(format!("receive failed: {e}"));
                 return;
             }
