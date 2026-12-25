@@ -53,4 +53,13 @@ The binary is built on `apk-plugin-runner` (the `APK.plugin.SDK` repository). Th
 | Presence, retained | `APK.audio/Discovery/…/{deviceId}`: the status of each device | `DISCOVERY.Engine/SRC/RUNNER/src/presence/mod.rs:3` |
 | Device panels, retained | `APK.audio/System/Gui/Panels/<key>`, built from `gui/manifest.json` and its template | `DISCOVERY.Engine/SRC/RUNNER/src/panels.rs:92` |
 
+## Names in the source that are not contracts
+
+The source holds these names. Each one is not a contract, for the reason given.
+
+| Name | File and line | Why |
+|---|---|---|
+| `APK.audio/System/Protocols/sap/Device/sap_00_1D_C1_50_01_3B` | `SRC/src/lib.rs:647` | test value in unit test code: instance of pattern `APK.audio/System/Protocols/<protocol>/Device/<device path>` |
+| `APK.audio/System/Protocols/sap/Device/44_44_44_173` | `SRC/src/lib.rs:657` | test value in unit test code: instance of pattern `APK.audio/System/Protocols/<protocol>/Device/<device path>` |
+
 *Part of APK.audio. MIT Licence.*
