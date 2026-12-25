@@ -24,9 +24,9 @@ UDP 9875 (`SRC/src/lib.rs:91`). The plugin joins `239.255.255.255`, `224.2.127.2
 
 | Item | Value | Kept by |
 |---|---|---|
-| A session stays in the document | 60 s after it is heard | `SRC/src/lib.rs:120` |
+| A session stays in the published document | 60 s after it was last heard | `SRC/src/lib.rs:120` |
 | Restate every document | 30 s | `SRC/src/lib.rs:114` |
-| Silent origin counts as present | 300 s | `SRC/src/lib.rs:106` |
+| A silent session is dropped from memory | 300 s | `SRC/src/lib.rs:106` |
 | Receive timeout, also the loop tick | 5 s | `SRC/src/lib.rs:110` |
 
 ## Configuration (`config.ini`, `[sap]`)
@@ -53,6 +53,47 @@ The binary is built on `apk-plugin-runner` (the `APK.plugin.SDK` repository). Th
 | Presence, retained | `APK.audio/Discovery/…/{deviceId}`: the status of each device | `DISCOVERY.Engine/SRC/RUNNER/src/presence/mod.rs:3` |
 | Device panels, retained | `APK.audio/System/Gui/Panels/<key>`, built from `gui/manifest.json` and its template | `DISCOVERY.Engine/SRC/RUNNER/src/panels.rs:92` |
 
+## Session object fields
+
+Each entry of `sessions` is keyed by the SDP `s=` name, or `session-<msg_id>`; a repeated name gets ` (#<msg_id>)` (`SRC/src/lib.rs:327`, `:426`).
+
+| Field | Kept by |
+|---|---|
+| `session`, `origin`, `udp_source`, `msg_id` (4 hex digits), `payload_type` | `SRC/src/lib.rs:459` |
+| `format`, `codec`, `sample_rate`, `channels`, `destination`, `rtp_port`, `ptime_ms`, `clock_domain`, `refclk`, `direction` | `SRC/src/lib.rs:465` |
+| `sdp_origin` (`username`, `session_id`, `session_version`, `net_type`, `addr_type`, `address`), `attributes`, `online_since`, `sdp` | `SRC/src/lib.rs:353`, `:475` |
+
+`status` is `identified`, `announced_via` is `SAP` (`SRC/src/lib.rs:340`).
+
+## Datagram rules
+
+A session is keyed by (origin, message id). A deletion packet removes it. Encrypted, compressed, undecodable, non-SDP and non-audio packets are ignored (`SRC/src/lib.rs:380`). The ARP table (`/proc/net/arp`) gives the MAC (`SRC/src/lib.rs:245`). The receive buffer is 8192 bytes (`SRC/src/lib.rs:236`). The socket sets `SO_REUSEADDR` and `SO_REUSEPORT` (`SRC/src/lib.rs:152`).
+
+## Panel manifest
+
+`gui/manifest.json`: family `sap`, `tree` `7_Device_Consoles`, `device_depth` 1, `device_document` true, `bim.part` `protocol/sap`.
+
+## Container and build
+
+| Item | Contract | Kept by |
+|---|---|---|
+| Compose | project `apk-audio`, service `sap`, container `Plugin-SAP`, profile `discovery`, extends `plugin-host` | `Docker/docker-compose.yml` |
+| Labels | `audio.apk.raise`, `audio.apk.serves`, `audio.apk.purpose` (with `.what`, `.why`), `audio.apk.endpoint.1` (`udp://239.255.255.255:9875`) | `Docker/docker-compose.yml` |
+| From `plugin-host` | host network, all capabilities dropped, read-only root, `/tmp` tmpfs, volumes `apk-audio-logs` on `/logs` and `apk-audio-mac-lookup-cache` on `/var/lib/apkaudio/mac`, healthcheck `apk-plugin-health` | `DISCOVERY.Engine/Docker/plugin-base.yml` |
+| Environment from `plugin-host` | `MQTT_HOST` (from `APK_BAREMETAL_MQTT_HOST`, default `127.0.0.1`), `MQTT_PORT` (from `APK_BAREMETAL_MQTT_PORT`, default `1883`), `APK_MQTT_USERNAME`, `APK_MQTT_PASSWORD`, `APK_NODE`, `APK_IMAGE_REV` | `DISCOVERY.Engine/Docker/plugin-base.yml` |
+| CI | reusable workflow `APK.plugin.SDK/.github/workflows/plugin-ci.yml@sdk-v2.5` | `.github/workflows/ci.yml` |
+
+## Self-test checks
+
+Names in the report, kept by `SRC/src/self_test.rs`: `landing_spots_build`, `config_section_still_names_this_module`, `a_runt_is_refused`. The exported entry is `self_test_json(depth_word)`.
+
+## Log lines and problem records (shared runner)
+
+| Topic | Retained | Content | Kept by (engine tree) |
+|---|---|---|---|
+| `APK.audio/System/Log/sap/{level}` | no | contract `LogLine` | `DISCOVERY.Engine/SRC/RUNNER/src/report.rs:5`, `:273` |
+| `APK.audio/System/Problems/sap/{key}` | yes, cleared when the fault ends | contract `ProblemRecord` | `DISCOVERY.Engine/SRC/RUNNER/src/report.rs:177`, `:185` |
+
 ## Names in the source that are not contracts
 
 The source holds these names. Each one is not a contract, for the reason given.
@@ -61,5 +102,15 @@ The source holds these names. Each one is not a contract, for the reason given.
 |---|---|---|
 | `APK.audio/System/Protocols/sap/Device/sap_00_1D_C1_50_01_3B` | `SRC/src/lib.rs:647` | test value in unit test code: instance of pattern `APK.audio/System/Protocols/<protocol>/Device/<device path>` |
 | `APK.audio/System/Protocols/sap/Device/44_44_44_173` | `SRC/src/lib.rs:657` | test value in unit test code: instance of pattern `APK.audio/System/Protocols/<protocol>/Device/<device path>` |
+
+## Audit coverage
+
+Line-by-line contract audit. Blank lines, punctuation-only lines, comment lines, Rust `use` lines and `#[cfg(test)]` modules were filtered out before reading; their contents are not audited.
+
+Read: `Docker/docker-compose.yml`, `.github/workflows/ci.yml`, `SRC/Cargo.toml`, `SRC/agent.toml`, `SRC/config.ini`, `SRC/gui/manifest.json`, `SRC/src/bin/apk-sap.rs`, `lib.rs`, `self_test.rs`.
+
+Not read: the panel template(s) under `SRC/gui/*/`, `README.md` and other `Documentation/` pages, lock files, pictures, `.gitignore`.
+
+The runner line references under `DISCOVERY.Engine/SRC/RUNNER/` belong to another repository. Only those lines and their neighbours were checked, not that whole source.
 
 *Part of APK.audio. MIT Licence.*
