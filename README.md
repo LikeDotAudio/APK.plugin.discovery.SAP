@@ -1,5 +1,7 @@
 # APK:plugin:SAP
 
+**Documentation:** [Manual](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/MANUAL.md) · [Contracts](Documentation/%F0%9F%A4%9DStandards%20and%20Protocols/CONTRACTS.md) · [Character](Documentation/%F0%9F%8F%9BPhilosophy/CHARACTER.md) · [Development ideas](Documentation/%F0%9F%92%A1Notes%20and%20Ideas/DEVELOPMENT-IDEAS.md)
+
 SAP passive multicast listener, one container. It hears the SDP that Dante (in
 AES67 mode) and other AoIP gear pushes to the SAP groups on UDP 9875, and says
 one JSON document per announcing device on the bus. It never transmits.
@@ -106,7 +108,7 @@ retained by the runner; `APK_PLUGIN_CONFIG=<file>` overrides it.
 | Key | Read by |
 |---|---|
 | `presence_protocols = sap`, `presence_inactive_after_s = 900` | `apk-plugin-runner::presence::settings_from_config` |
-| `enabled`, `multicast_address`, `port` | nothing at run time — display only. The groups and port are wire constants in `SRC/src/lib.rs` |
+| `panels_expire_after_s = 120` | `apk-plugin-runner` (panels). The SAP groups and port are wire constants in `SRC/src/lib.rs`, not keys |
 
 ## When something goes wrong
 
